@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="210mm"
+   height="297mm"
+   viewBox="0 0 210 297"
+   version="1.1"
+   id="svg1"
+   inkscape:version="1.3.2 (091e20ef0f, 2023-11-25)"
+   sodipodi:docname="io.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:document-units="mm"
+     inkscape:zoom="0.73139029"
+     inkscape:cx="594.07406"
+     inkscape:cy="491.52963"
+     inkscape:window-width="1920"
+     inkscape:window-height="1017"
+     inkscape:window-x="-8"
+     inkscape:window-y="-8"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1" />
+  <defs
+     id="defs1">
+    <linearGradient
+       id="swatch10">
+      <stop
+         style="stop-color:#000000;stop-opacity:1;"
+         offset="0"
+         id="stop10" />
+    </linearGradient>
+    <rect
+       x="232.43404"
+       y="583.81962"
+       width="159.96931"
+       height="86.137315"
+       id="rect10" />
+    <rect
+       x="288.49166"
+       y="623.47013"
+       width="195.51805"
+       height="110.74798"
+       id="rect9" />
+    <rect
+       x="210.55789"
+       y="598.85947"
+       width="330.87669"
+       height="280.28811"
+       id="rect8" />
+  </defs>
+  <g
+     inkscape:label="Layer 1"
+     inkscape:groupmode="layer"
+     id="layer1">
+    <text
+       xml:space="preserve"
+       transform="scale(0.26458333)"
+       id="text7"
+       style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;line-height:8;font-family:sans-serif;-inkscape-font-specification:sans-serif;text-align:center;letter-spacing:0px;word-spacing:0.06px;writing-mode:lr-tb;white-space:pre;shape-inside:url(#rect8);display:inline;fill:#e3dbdb"
+       x="11.299805"
+       y="0" />
+    <text
+       xml:space="preserve"
+       transform="scale(0.26458333)"
+       id="text8"
+       style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;line-height:0;font-family:sans-serif;-inkscape-font-specification:sans-serif;text-align:center;letter-spacing:0px;word-spacing:0.06px;writing-mode:lr-tb;white-space:pre;shape-inside:url(#rect9);display:inline;fill:#e3dbdb" />
+    <g
+       id="g63"
+       clip-path="none"
+       transform="translate(-3.6175396,40.878197)">
+      <g
+         inkscape:label="Clip"
+         id="g62">
+        <rect
+           style="fill:#008000;stroke-width:0.264999;stroke-dasharray:none"
+           id="rect58"
+           width="82.84166"
+           height="117.57004"
+           x="65.115715"
+           y="89.353226"
+           ry="12.661388" />
+      </g>
+    </g>
+    <rect
+       style="fill:#005e00;fill-opacity:1;stroke-width:0.218931;stroke-dasharray:none"
+       id="rect59"
+       width="15.55542"
+       height="88.267967"
+       x="93.694275"
+       y="58.965893"
+       ry="0" />
+    <rect
+       style="fill:#006d00;fill-opacity:1;stroke-width:0.107294;stroke-dasharray:none"
+       id="rect60"
+       width="20.258221"
+       height="16.278931"
+       x="91.161995"
+       y="53.539585"
+       ry="0" />
+    <rect
+       style="fill:#005e00;fill-opacity:1;stroke-width:0.175821;stroke-dasharray:none"
+       id="rect61"
+       width="21.705236"
+       height="125.16688"
+       x="135.65771"
+       y="125.89037"
+       ry="7.104445" />
+    <rect
+       style="fill:#005e00;fill-opacity:1;stroke-width:0.175821;stroke-dasharray:none"
+       id="rect62"
+       width="21.705236"
+       height="125.16688"
+       x="47.751511"
+       y="126.25212"
+       ry="7.104445" />
+    <ellipse
+       style="fill:#005e00;fill-opacity:1;stroke-width:0.264999;stroke-dasharray:none"
+       id="path65"
+       cx="101.83374"
+       cy="172.37576"
+       rx="28.035933"
+       ry="27.674175" />
+  </g>
+</svg>
