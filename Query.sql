@@ -5,15 +5,17 @@
 --   2. Direct anon table access completely denied (USING (false)) so sniffing
 --      the publishable key cannot read or write any player's records
 --   3. Per-user strict isolation: players can only access their own virtual
---      coin balance, blockchain wallet & resources via SHA-256 session verification
+--      coin balance, selected crest, wallet & resources via SHA-256 verification
 --   4. Anti-SQL-Injection: 100% typed parameterized PL/pgSQL + regex domain checks
---   5. Anti-XSS: strict character whitelist on usernames + check constraints
---   6. Safe search_path = public, pg_temp on all SECURITY DEFINER functions
---      using built-in pg_catalog sha256() (no pgcrypto schema mismatch)
+--   5. Anti-XSS: strict character whitelist on usernames & crest IDs
+--   6. Safe search_path = public, pg_catalog, pg_temp on all SECURITY DEFINER
+--      functions using built-in pg_catalog.sha256()
+--   7. Explicit DROP FUNCTION IF EXISTS before recreating upgraded RPCs so
+--      Supabase PostgREST never suffers PGRST203 overload ambiguity
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
--- 1. Tables
+-- 1. Tables & Idempotent Upgrades
 -- ----------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS public.players (
@@ -26,6 +28,8 @@ CREATE TABLE IF NOT EXISTS public.players (
     CONSTRAINT chk_username_no_xss CHECK (username !~ '[<>"''`&/\\;]'),
   provider_type TEXT NOT NULL DEFAULT 'local-web3'
     CONSTRAINT chk_provider_type CHECK (provider_type IN ('metamask', 'trustwallet', 'local-web3')),
+  selected_crest TEXT NOT NULL DEFAULT 'crest5'
+    CONSTRAINT chk_selected_crest CHECK (selected_crest ~ '^[a-z0-9_]{2,32}$'),
   coin_balance INTEGER NOT NULL DEFAULT 6
     CONSTRAINT chk_coin_balance_nonneg CHECK (coin_balance >= 0),
   earned_coins INTEGER NOT NULL DEFAULT 0
@@ -43,27 +47,42 @@ CREATE TABLE IF NOT EXISTS public.players (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Safe idempotent upgrades if tables already existed
-ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_provider_type;
-ALTER TABLE public.players ADD CONSTRAINT chk_provider_type
-  CHECK (provider_type IN ('metamask', 'trustwallet', 'local-web3'));
+ALTER TABLE public.players ADD COLUMN IF NOT EXISTS selected_crest TEXT NOT NULL DEFAULT 'crest5';
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS earned_coins INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS earned_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS live_entry_paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS polygon_entry_tx_hash TEXT NULL;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS live_entry_paid_at TIMESTAMPTZ NULL;
+
+ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_provider_type;
+ALTER TABLE public.players ADD CONSTRAINT chk_provider_type
+  CHECK (provider_type IN ('metamask', 'trustwallet', 'local-web3'));
+
+ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_selected_crest;
+ALTER TABLE public.players ADD CONSTRAINT chk_selected_crest
+  CHECK (selected_crest ~ '^[a-z0-9_]{2,32}$');
+
+ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_polygon_tx_hash;
+ALTER TABLE public.players ADD CONSTRAINT chk_polygon_tx_hash
+  CHECK (polygon_entry_tx_hash IS NULL OR polygon_entry_tx_hash ~ '^0x[a-f0-9]{64}$');
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_players_polygon_tx_unique
   ON public.players(polygon_entry_tx_hash) WHERE polygon_entry_tx_hash IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.player_resources (
   player_id UUID PRIMARY KEY REFERENCES public.players(id) ON DELETE CASCADE,
-  water INTEGER NOT NULL DEFAULT 200 CONSTRAINT chk_water_nonneg CHECK (water >= 0),
-  wheat INTEGER NOT NULL DEFAULT 200 CONSTRAINT chk_wheat_nonneg CHECK (wheat >= 0),
-  wood INTEGER NOT NULL DEFAULT 250 CONSTRAINT chk_wood_nonneg CHECK (wood >= 0),
-  stone INTEGER NOT NULL DEFAULT 210 CONSTRAINT chk_stone_nonneg CHECK (stone >= 0),
+  water INTEGER NOT NULL DEFAULT 280 CONSTRAINT chk_water_nonneg CHECK (water >= 0),
+  wheat INTEGER NOT NULL DEFAULT 280 CONSTRAINT chk_wheat_nonneg CHECK (wheat >= 0),
+  wood INTEGER NOT NULL DEFAULT 340 CONSTRAINT chk_wood_nonneg CHECK (wood >= 0),
+  stone INTEGER NOT NULL DEFAULT 280 CONSTRAINT chk_stone_nonneg CHECK (stone >= 0),
   pop_cap INTEGER NOT NULL DEFAULT 20 CONSTRAINT chk_pop_cap_pos CHECK (pop_cap >= 8),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.player_resources ALTER COLUMN water SET DEFAULT 280;
+ALTER TABLE public.player_resources ALTER COLUMN wheat SET DEFAULT 280;
+ALTER TABLE public.player_resources ALTER COLUMN wood SET DEFAULT 340;
+ALTER TABLE public.player_resources ALTER COLUMN stone SET DEFAULT 280;
 
 CREATE TABLE IF NOT EXISTS public.coin_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -79,10 +98,18 @@ CREATE TABLE IF NOT EXISTS public.coin_transactions (
 
 ALTER TABLE public.coin_transactions ADD COLUMN IF NOT EXISTS tx_type TEXT NOT NULL DEFAULT 'purchase';
 ALTER TABLE public.coin_transactions ADD COLUMN IF NOT EXISTS chain_tx_hash TEXT NULL;
+
+ALTER TABLE public.coin_transactions DROP CONSTRAINT IF EXISTS chk_tx_type;
+ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_tx_type
+  CHECK (tx_type IN ('purchase', 'earned_reward', 'live_entry'));
+
 ALTER TABLE public.coin_transactions DROP CONSTRAINT IF EXISTS chk_coins_pos;
-ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_coins_pos CHECK (coins_bought >= 0 AND coins_bought <= 100000);
+ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_coins_pos
+  CHECK (coins_bought >= 0 AND coins_bought <= 100000);
+
 ALTER TABLE public.coin_transactions DROP CONSTRAINT IF EXISTS chk_price_bounds;
-ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_price_bounds CHECK (price_per_coin_usd >= 0.00 AND price_per_coin_usd <= 5.00);
+ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_price_bounds
+  CHECK (price_per_coin_usd >= 0.00 AND price_per_coin_usd <= 5.00);
 
 CREATE TABLE IF NOT EXISTS public.match_saves (
   player_id UUID PRIMARY KEY REFERENCES public.players(id) ON DELETE CASCADE,
@@ -91,8 +118,26 @@ CREATE TABLE IF NOT EXISTS public.match_saves (
   enemy_units_defeated INTEGER NOT NULL DEFAULT 0 CONSTRAINT chk_defeated_nonneg CHECK (enemy_units_defeated >= 0),
   buildings_constructed INTEGER NOT NULL DEFAULT 0 CONSTRAINT chk_buildings_nonneg CHECK (buildings_constructed >= 0),
   outcome TEXT NOT NULL DEFAULT 'none' CONSTRAINT chk_outcome_valid CHECK (outcome IN ('none', 'victory', 'defeat')),
+  last_map_seed BIGINT NOT NULL DEFAULT 0 CONSTRAINT chk_map_seed_nonneg CHECK (last_map_seed >= 0),
+  last_difficulty TEXT NOT NULL DEFAULT 'hard' CONSTRAINT chk_difficulty_valid CHECK (last_difficulty IN ('normal', 'hard', 'brutal')),
+  last_enemy_count INTEGER NOT NULL DEFAULT 3 CONSTRAINT chk_enemy_count_valid CHECK (last_enemy_count BETWEEN 1 AND 12),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.match_saves ADD COLUMN IF NOT EXISTS last_map_seed BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE public.match_saves ADD COLUMN IF NOT EXISTS last_difficulty TEXT NOT NULL DEFAULT 'hard';
+ALTER TABLE public.match_saves ADD COLUMN IF NOT EXISTS last_enemy_count INTEGER NOT NULL DEFAULT 3;
+
+ALTER TABLE public.match_saves DROP CONSTRAINT IF EXISTS chk_map_seed_nonneg;
+ALTER TABLE public.match_saves ADD CONSTRAINT chk_map_seed_nonneg CHECK (last_map_seed >= 0);
+
+ALTER TABLE public.match_saves DROP CONSTRAINT IF EXISTS chk_difficulty_valid;
+ALTER TABLE public.match_saves ADD CONSTRAINT chk_difficulty_valid
+  CHECK (last_difficulty IN ('normal', 'hard', 'brutal'));
+
+ALTER TABLE public.match_saves DROP CONSTRAINT IF EXISTS chk_enemy_count_valid;
+ALTER TABLE public.match_saves ADD CONSTRAINT chk_enemy_count_valid
+  CHECK (last_enemy_count BETWEEN 1 AND 12);
 
 CREATE INDEX IF NOT EXISTS idx_coin_tx_player_created
   ON public.coin_transactions(player_id, created_at DESC);
@@ -205,79 +250,18 @@ $$;
 REVOKE ALL ON FUNCTION public._rts_hash_secret(TEXT) FROM PUBLIC, anon, authenticated;
 
 -- ----------------------------------------------------------------------------
--- 4. Hardened SECURITY DEFINER RPCs (Only caller's own data returned)
+-- 4. Drop Previous Signatures (Avoid PostgREST PGRST203 Overload Ambiguity)
 -- ----------------------------------------------------------------------------
 
-CREATE OR REPLACE FUNCTION public.rts_register_wallet(
-  p_username TEXT,
-  p_wallet_address TEXT,
-  p_provider_type TEXT,
-  p_session_secret TEXT
-)
-RETURNS JSONB
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_wallet TEXT;
-  v_username TEXT;
-  v_provider TEXT;
-  v_secret_hash TEXT;
-  v_player public.players%ROWTYPE;
-BEGIN
-  v_wallet := lower(trim(p_wallet_address));
-  IF v_wallet !~ '^0x[a-f0-9]{40}$' THEN
-    RAISE EXCEPTION 'INVALID_WALLET_ADDRESS';
-  END IF;
+DROP FUNCTION IF EXISTS public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rts_update_crest(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rts_sync_resources(TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, TEXT);
+DROP FUNCTION IF EXISTS public.rts_sync_resources(TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, BIGINT, TEXT, INTEGER);
 
-  v_username := regexp_replace(trim(p_username), '[<>"''`&/\\;]', '', 'g');
-  IF char_length(v_username) < 2 OR char_length(v_username) > 24 THEN
-    RAISE EXCEPTION 'INVALID_USERNAME';
-  END IF;
-
-  v_provider := CASE
-    WHEN p_provider_type IN ('metamask', 'trustwallet') THEN p_provider_type
-    ELSE 'local-web3'
-  END;
-
-  IF p_session_secret IS NULL OR char_length(p_session_secret) < 32 THEN
-    RAISE EXCEPTION 'INVALID_SESSION_SECRET';
-  END IF;
-  v_secret_hash := public._rts_hash_secret(p_session_secret);
-
-  SELECT * INTO v_player FROM public.players WHERE wallet_address = v_wallet FOR UPDATE;
-
-  IF FOUND THEN
-    IF v_player.session_secret_hash <> v_secret_hash THEN
-      RAISE EXCEPTION 'UNAUTHORIZED_SESSION';
-    END IF;
-    UPDATE public.players
-    SET username = v_username,
-        provider_type = v_provider,
-        updated_at = now()
-    WHERE id = v_player.id;
-  ELSE
-    INSERT INTO public.players (
-      wallet_address, username, provider_type, coin_balance, earned_coins, earned_usd, total_usd_spent, session_secret_hash
-    )
-    VALUES (
-      v_wallet, v_username, v_provider, 6, 0, 0.00, 0.00, v_secret_hash
-    )
-    RETURNING * INTO v_player;
-
-    INSERT INTO public.player_resources (player_id, water, wheat, wood, stone, pop_cap)
-    VALUES (v_player.id, 200, 200, 250, 210, 20)
-    ON CONFLICT (player_id) DO NOTHING;
-
-    INSERT INTO public.match_saves (player_id)
-    VALUES (v_player.id)
-    ON CONFLICT (player_id) DO NOTHING;
-  END IF;
-
-  RETURN public.rts_get_my_state(v_wallet, p_session_secret);
-END;
-$$;
+-- ----------------------------------------------------------------------------
+-- 5. Hardened SECURITY DEFINER RPCs (Only caller's own data returned)
+-- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.rts_get_my_state(
   p_wallet_address TEXT,
@@ -335,6 +319,7 @@ BEGIN
     'username', v_player.username,
     'walletAddress', v_player.wallet_address,
     'providerType', v_player.provider_type,
+    'selectedCrest', COALESCE(v_player.selected_crest, 'crest5'),
     'coinBalance', v_player.coin_balance,
     'earnedCoins', v_player.earned_coins,
     'earnedUsd', v_player.earned_usd::float8,
@@ -344,12 +329,135 @@ BEGIN
     'createdAt', v_player.created_at,
     'purchases', v_tx,
     'resources', jsonb_build_object(
-      'water', COALESCE(v_res.water, 200),
-      'wheat', COALESCE(v_res.wheat, 200),
-      'wood', COALESCE(v_res.wood, 250),
-      'stone', COALESCE(v_res.stone, 210)
+      'water', COALESCE(v_res.water, 280),
+      'wheat', COALESCE(v_res.wheat, 280),
+      'wood', COALESCE(v_res.wood, 340),
+      'stone', COALESCE(v_res.stone, 280)
     )
   );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rts_register_wallet(
+  p_username TEXT,
+  p_wallet_address TEXT,
+  p_provider_type TEXT,
+  p_session_secret TEXT,
+  p_selected_crest TEXT DEFAULT 'crest5'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_wallet TEXT;
+  v_username TEXT;
+  v_provider TEXT;
+  v_crest TEXT;
+  v_secret_hash TEXT;
+  v_player public.players%ROWTYPE;
+BEGIN
+  v_wallet := lower(trim(p_wallet_address));
+  IF v_wallet !~ '^0x[a-f0-9]{40}$' THEN
+    RAISE EXCEPTION 'INVALID_WALLET_ADDRESS';
+  END IF;
+
+  v_username := regexp_replace(trim(p_username), '[<>"''`&/\\;]', '', 'g');
+  IF char_length(v_username) < 2 OR char_length(v_username) > 24 THEN
+    RAISE EXCEPTION 'INVALID_USERNAME';
+  END IF;
+
+  v_provider := CASE
+    WHEN p_provider_type IN ('metamask', 'trustwallet') THEN p_provider_type
+    ELSE 'local-web3'
+  END;
+
+  v_crest := CASE
+    WHEN p_selected_crest IS NOT NULL AND p_selected_crest ~ '^[a-z0-9_]{2,32}$' THEN p_selected_crest
+    ELSE 'crest5'
+  END;
+
+  IF p_session_secret IS NULL OR char_length(p_session_secret) < 32 THEN
+    RAISE EXCEPTION 'INVALID_SESSION_SECRET';
+  END IF;
+  v_secret_hash := public._rts_hash_secret(p_session_secret);
+
+  SELECT * INTO v_player FROM public.players WHERE wallet_address = v_wallet FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_player.session_secret_hash <> v_secret_hash THEN
+      RAISE EXCEPTION 'UNAUTHORIZED_SESSION';
+    END IF;
+    UPDATE public.players
+    SET username = v_username,
+        provider_type = v_provider,
+        selected_crest = v_crest,
+        updated_at = now()
+    WHERE id = v_player.id;
+  ELSE
+    INSERT INTO public.players (
+      wallet_address, username, provider_type, selected_crest,
+      coin_balance, earned_coins, earned_usd, total_usd_spent, session_secret_hash
+    )
+    VALUES (
+      v_wallet, v_username, v_provider, v_crest,
+      6, 0, 0.00, 0.00, v_secret_hash
+    )
+    RETURNING * INTO v_player;
+
+    INSERT INTO public.player_resources (player_id, water, wheat, wood, stone, pop_cap)
+    VALUES (v_player.id, 280, 280, 340, 280, 20)
+    ON CONFLICT (player_id) DO NOTHING;
+
+    INSERT INTO public.match_saves (player_id)
+    VALUES (v_player.id)
+    ON CONFLICT (player_id) DO NOTHING;
+  END IF;
+
+  RETURN public.rts_get_my_state(v_wallet, p_session_secret);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rts_update_crest(
+  p_wallet_address TEXT,
+  p_session_secret TEXT,
+  p_selected_crest TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_wallet TEXT;
+  v_secret_hash TEXT;
+  v_crest TEXT;
+  v_player public.players%ROWTYPE;
+BEGIN
+  v_wallet := lower(trim(p_wallet_address));
+  v_secret_hash := public._rts_hash_secret(p_session_secret);
+
+  IF p_selected_crest IS NULL OR p_selected_crest !~ '^[a-z0-9_]{2,32}$' THEN
+    RAISE EXCEPTION 'INVALID_CREST_ID';
+  END IF;
+  v_crest := p_selected_crest;
+
+  SELECT * INTO v_player
+  FROM public.players
+  WHERE wallet_address = v_wallet AND session_secret_hash = v_secret_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'UNAUTHORIZED_OR_NOT_FOUND';
+  END IF;
+
+  UPDATE public.players
+  SET selected_crest = v_crest,
+      updated_at = now()
+  WHERE id = v_player.id;
+
+  RETURN public.rts_get_my_state(v_wallet, p_session_secret);
 END;
 $$;
 
@@ -512,7 +620,10 @@ CREATE OR REPLACE FUNCTION public.rts_sync_resources(
   p_units_trained INTEGER,
   p_enemy_defeated INTEGER,
   p_buildings_built INTEGER,
-  p_outcome TEXT
+  p_outcome TEXT,
+  p_map_seed BIGINT DEFAULT 0,
+  p_difficulty TEXT DEFAULT 'hard',
+  p_enemy_count INTEGER DEFAULT 3
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -524,6 +635,9 @@ DECLARE
   v_secret_hash TEXT;
   v_player_id UUID;
   v_clean_outcome TEXT;
+  v_clean_diff TEXT;
+  v_clean_seed BIGINT;
+  v_clean_enemies INTEGER;
 BEGIN
   v_wallet := lower(trim(p_wallet_address));
   v_secret_hash := public._rts_hash_secret(p_session_secret);
@@ -537,6 +651,9 @@ BEGIN
   END IF;
 
   v_clean_outcome := CASE WHEN p_outcome IN ('victory', 'defeat') THEN p_outcome ELSE 'none' END;
+  v_clean_diff := CASE WHEN p_difficulty IN ('normal', 'hard', 'brutal') THEN p_difficulty ELSE 'hard' END;
+  v_clean_seed := GREATEST(0, COALESCE(p_map_seed, 0));
+  v_clean_enemies := GREATEST(1, LEAST(12, COALESCE(p_enemy_count, 3)));
 
   INSERT INTO public.player_resources (player_id, water, wheat, wood, stone, pop_cap, updated_at)
   VALUES (
@@ -557,7 +674,8 @@ BEGIN
       updated_at = now();
 
   INSERT INTO public.match_saves (
-    player_id, elapsed_seconds, units_trained, enemy_units_defeated, buildings_constructed, outcome, updated_at
+    player_id, elapsed_seconds, units_trained, enemy_units_defeated, buildings_constructed,
+    outcome, last_map_seed, last_difficulty, last_enemy_count, updated_at
   )
   VALUES (
     v_player_id,
@@ -566,6 +684,9 @@ BEGIN
     GREATEST(0, COALESCE(p_enemy_defeated, 0)),
     GREATEST(0, COALESCE(p_buildings_built, 0)),
     v_clean_outcome,
+    v_clean_seed,
+    v_clean_diff,
+    v_clean_enemies,
     now()
   )
   ON CONFLICT (player_id) DO UPDATE
@@ -574,6 +695,9 @@ BEGIN
       enemy_units_defeated = EXCLUDED.enemy_units_defeated,
       buildings_constructed = EXCLUDED.buildings_constructed,
       outcome = EXCLUDED.outcome,
+      last_map_seed = EXCLUDED.last_map_seed,
+      last_difficulty = EXCLUDED.last_difficulty,
+      last_enemy_count = EXCLUDED.last_enemy_count,
       updated_at = now();
 
   RETURN jsonb_build_object('ok', true);
@@ -634,10 +758,13 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rts_update_crest(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_get_my_state(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_buy_coins(TEXT, TEXT, INTEGER, NUMERIC) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_earn_live_coins(TEXT, TEXT, INTEGER) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_spend_coins(TEXT, TEXT, INTEGER) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rts_sync_resources(TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rts_sync_resources(TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, BIGINT, TEXT, INTEGER) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_mark_live_entry_paid(TEXT, TEXT, TEXT) TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';

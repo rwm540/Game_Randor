@@ -5,6 +5,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
+import { DEFAULT_CREST_ID, isValidCrestId } from './src/game/crests';
 import {
   BASE_COIN_PRICE_USD,
   applyCoinPurchase,
@@ -106,7 +107,7 @@ function loadFallbackStore(): void {
         } else if ('walletAddress' in item && item.walletAddress) {
           fallbackStore.set(item.walletAddress.toLowerCase(), {
             profile: item,
-            resources: { water: 180, wheat: 180, wood: 220, stone: 180 },
+            resources: { water: 280, wheat: 280, wood: 340, stone: 280 },
             popCap: 20,
           });
         }
@@ -283,6 +284,9 @@ async function startServer() {
         : rawProvider === 'trustwallet'
           ? 'trustwallet'
           : 'local-web3';
+    const selectedCrest = isValidCrestId(req.body?.selectedCrest)
+      ? req.body.selectedCrest
+      : DEFAULT_CREST_ID;
     const sessionSecret = deriveWalletSessionSecret(cleanWallet, HMAC_SECRET);
 
     if (shouldAttemptSupabase() && supabase) {
@@ -291,6 +295,7 @@ async function startServer() {
         p_wallet_address: cleanWallet,
         p_provider_type: providerType,
         p_session_secret: sessionSecret,
+        p_selected_crest: selectedCrest,
       });
 
       if (!error && data) {
@@ -316,6 +321,7 @@ async function startServer() {
             ...existing.profile,
             username: cleanUsername,
             providerType,
+            selectedCrest,
             earnedCoins: Number(existing.profile.earnedCoins ?? 0),
             earnedUsd: Number(existing.profile.earnedUsd ?? 0),
             liveEntryPaid: Boolean(existing.profile.liveEntryPaid),
@@ -327,6 +333,7 @@ async function startServer() {
             username: cleanUsername,
             walletAddress: cleanWallet,
             providerType,
+            selectedCrest,
             coinBalance: 6,
             earnedCoins: 0,
             earnedUsd: 0,
@@ -336,7 +343,7 @@ async function startServer() {
             purchases: [],
             createdAt: new Date().toISOString(),
           },
-          resources: { water: 200, wheat: 200, wood: 250, stone: 210 },
+          resources: { water: 280, wheat: 280, wood: 340, stone: 280 },
           popCap: 20,
         };
 
@@ -344,6 +351,49 @@ async function startServer() {
     saveFallbackStore();
     setSessionCookie(res, cleanWallet);
     res.json({ profile: rec.profile, resources: rec.resources, storage: 'local-fallback' });
+  });
+
+  app.post('/api/wallet/crest', async (req, res) => {
+    const authedWallet = getAuthenticatedWallet(req);
+    if (!authedWallet) {
+      res.status(401).json({ error: 'ابتدا کیف پول خود را متصل کنید.' });
+      return;
+    }
+    const rawCrest = req.body?.selectedCrest;
+    if (!isValidCrestId(rawCrest)) {
+      res.status(400).json({ error: 'شناسه پرچم انتخاب‌شده معتبر نیست.' });
+      return;
+    }
+
+    if (shouldAttemptSupabase() && supabase) {
+      const sessionSecret = deriveWalletSessionSecret(authedWallet, HMAC_SECRET);
+      const { data, error } = await supabase.rpc('rts_update_crest', {
+        p_wallet_address: authedWallet,
+        p_session_secret: sessionSecret,
+        p_selected_crest: rawCrest,
+      });
+      if (!error && data) {
+        const { resources, ...profile } = data as WalletProfile & { resources?: Resources };
+        res.json({ profile, resources: resources ?? null, storage: 'supabase' });
+        return;
+      }
+      if (isMissingRpcError(error)) {
+        markSchemaMissing();
+      } else if (error) {
+        res.status(400).json({ error: 'خطا در به‌روزرسانی پرچم فرماندهی.' });
+        return;
+      }
+    }
+
+    const rec = fallbackStore.get(authedWallet);
+    if (!rec) {
+      res.status(404).json({ error: 'کیف پول یافت نشد.' });
+      return;
+    }
+    rec.profile = { ...rec.profile, selectedCrest: rawCrest };
+    fallbackStore.set(authedWallet, rec);
+    saveFallbackStore();
+    res.json({ profile: rec.profile, storage: 'local-fallback' });
   });
 
   app.post('/api/live/verify-polygon-entry', async (req, res) => {
@@ -657,6 +707,14 @@ async function startServer() {
       req.body?.outcome === 'victory' || req.body?.outcome === 'defeat'
         ? req.body.outcome
         : 'none';
+    const mapSeed = Math.max(0, Math.round(Number(req.body?.mapSeed) || 0));
+    const difficulty =
+      req.body?.difficulty === 'normal' ||
+      req.body?.difficulty === 'hard' ||
+      req.body?.difficulty === 'brutal'
+        ? req.body.difficulty
+        : 'hard';
+    const enemyCount = Math.max(1, Math.min(12, Math.round(Number(req.body?.enemyCount) || 3)));
 
     if (shouldAttemptSupabase() && supabase) {
       const sessionSecret = deriveWalletSessionSecret(authedWallet, HMAC_SECRET);
@@ -673,6 +731,9 @@ async function startServer() {
         p_enemy_defeated: enemyDefeated,
         p_buildings_built: buildingsBuilt,
         p_outcome: outcome,
+        p_map_seed: mapSeed,
+        p_difficulty: difficulty,
+        p_enemy_count: enemyCount,
       });
 
       if (!error) {

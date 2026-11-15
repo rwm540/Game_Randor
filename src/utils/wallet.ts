@@ -4,6 +4,8 @@ import {
 } from '../game/economy';
 import {
   CoinMarketState,
+  CrestId,
+  DifficultyLevel,
   Resources,
   WalletProfile,
   WalletProviderType,
@@ -93,7 +95,8 @@ export async function fetchAuthenticatedWalletSession(): Promise<{
 export async function connectAndRegisterWallet(
   username: string,
   preferredWallet: 'metamask' | 'trustwallet' = 'metamask',
-  manualAddress?: string
+  manualAddress?: string,
+  selectedCrest?: CrestId
 ): Promise<{ profile: WalletProfile; resources: Resources | null }> {
   const cleanName = sanitizeUsername(username);
   if (cleanName.length < 2) {
@@ -138,7 +141,7 @@ export async function connectAndRegisterWallet(
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: cleanName, walletAddress, providerType }),
+    body: JSON.stringify({ username: cleanName, walletAddress, providerType, selectedCrest }),
   });
 
   if (!res.ok) {
@@ -147,6 +150,22 @@ export async function connectAndRegisterWallet(
   }
 
   return (await res.json()) as { profile: WalletProfile; resources: Resources | null };
+}
+
+export async function updateWalletCrest(crestId: CrestId): Promise<WalletProfile | null> {
+  try {
+    const res = await fetch('/api/wallet/crest', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selectedCrest: crestId }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile?: WalletProfile };
+    return data.profile ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchPolygonLiveConfig(): Promise<PolygonConfigInfo> {
@@ -325,6 +344,9 @@ export async function syncPlayerResourcesToServer(payload: {
   enemyUnitsDefeated: number;
   buildingsConstructed: number;
   outcome: 'none' | 'victory' | 'defeat';
+  mapSeed?: number;
+  difficulty?: DifficultyLevel;
+  enemyCount?: number;
 }): Promise<void> {
   await fetch('/api/resources/sync', {
     method: 'POST',

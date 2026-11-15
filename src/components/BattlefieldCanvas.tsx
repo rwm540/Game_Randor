@@ -4,21 +4,27 @@ import {
   FACTION_META,
   countFactionUnits,
   getFactionColor,
+  getFactionLayout,
   isValidBuildLocation,
   issueMoveArcCommand,
   placeBuilding,
   stepSimulation,
 } from '../game/rtsEngine';
-import { SpriteAtlas, SpriteKey } from '../game/sprites';
+import { CrestAtlas, SpriteAtlas, SpriteKey } from '../game/sprites';
+import { BIOME_PALETTES } from '../game/terrain';
 import { gameAudio } from '../game/audio';
 import {
   Building,
   BuildingKind,
+  CrestId,
+  DifficultyLevel,
   EnemyCastleStatus,
+  FloatingPopup,
   GameMode,
   Particle,
   RtsMatchState,
   TensionPhase,
+  TreeProp,
   Unit,
 } from '../game/types';
 
@@ -27,6 +33,10 @@ export interface HudSnapshot {
   demoPlayerName: string;
   phase: RtsMatchState['phase'];
   outcome: RtsMatchState['outcome'];
+  biomeLabelFa: string;
+  terrainSeed: number;
+  difficulty: DifficultyLevel;
+  playerCrestId: CrestId;
   water: number;
   wheat: number;
   wood: number;
@@ -58,6 +68,7 @@ export interface HudSnapshot {
 interface BattlefieldCanvasProps {
   matchRef: React.MutableRefObject<RtsMatchState>;
   spritesRef: React.MutableRefObject<SpriteAtlas>;
+  crestsRef: React.MutableRefObject<CrestAtlas>;
   touchTool: 'command' | 'pan';
   onHudSync: (snapshot: HudSnapshot) => void;
   onPhaseChange: (phase: RtsMatchState['phase']) => void;
@@ -68,15 +79,16 @@ interface BattlefieldCanvasProps {
 }
 
 const PARTICLE_POOL_SIZE = 280;
+const POPUP_POOL_SIZE = 44;
 
 function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: number) {
   const aspect = worldH / Math.max(1, worldW);
   const isMobile = viewW < 640;
-  const w = isMobile ? Math.min(128, Math.round(viewW * 0.34)) : Math.min(204, Math.round(viewW * 0.22));
+  const w = isMobile ? Math.min(114, Math.round(viewW * 0.3)) : Math.min(208, Math.round(viewW * 0.21));
   const h = Math.round(w * aspect);
   return {
     x: isMobile ? 10 : viewW - w - 16,
-    y: isMobile ? Math.max(118, viewH - h - 188) : viewH - h - 98,
+    y: isMobile ? 166 : viewH - h - 98,
     w,
     h,
   };
@@ -91,6 +103,10 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     demoPlayerName: state.demoPlayerName,
     phase: state.phase,
     outcome: state.outcome,
+    biomeLabelFa: state.biomeLabelFa,
+    terrainSeed: state.terrainSeed,
+    difficulty: state.difficulty,
+    playerCrestId: state.playerCrestId,
     water: Math.round(pRes.water),
     wheat: Math.round(pRes.wheat),
     wood: Math.round(pRes.wood),
@@ -120,9 +136,32 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
   };
 }
 
+function spawnPopup(
+  popups: FloatingPopup[],
+  x: number,
+  y: number,
+  text: string,
+  color: string
+): void {
+  for (let i = 0; i < popups.length; i++) {
+    const p = popups[i];
+    if (!p.active) {
+      p.active = true;
+      p.x = x;
+      p.y = y - 10;
+      p.text = text;
+      p.color = color;
+      p.maxLife = 1.15;
+      p.life = 1.15;
+      return;
+    }
+  }
+}
+
 export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   matchRef,
   spritesRef,
+  crestsRef,
   touchTool,
   onHudSync,
   onPhaseChange,
@@ -171,6 +210,16 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       color: '#24221C',
     }));
 
+    const popups: FloatingPopup[] = Array.from({ length: POPUP_POOL_SIZE }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      text: '',
+      color: '#15803D',
+      life: 0,
+      maxLife: 1,
+    }));
+
     const keysPressed = new Set<string>();
     const pointerState = {
       isDraggingMarquee: false,
@@ -185,9 +234,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       panLastX: 0,
       panLastY: 0,
       pinchStartDist: 0,
-      pinchStartZoom: 0.7,
+      pinchStartZoom: 0.65,
       pinchMidX: 0,
       pinchMidY: 0,
+      targetReticleX: 0,
+      targetReticleY: 0,
+      targetReticleTimer: 0,
+      targetReticleHostile: false,
     };
 
     let viewW = container.clientWidth || 1280;
@@ -207,8 +260,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       const world = matchRef.current;
       const fitZoom = Math.max(
-        0.26,
-        Math.min(0.9, Math.min((viewW - 32) / world.worldWidth, (viewH - 160) / world.worldHeight))
+        0.18,
+        Math.min(0.85, Math.min((viewW - 32) / world.worldWidth, (viewH - 160) / world.worldHeight))
       );
       if (cameraRef.current.zoom <= 0 || !userManualZoom) {
         if (world.phase === 'title') {
@@ -216,10 +269,11 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           cameraRef.current.x = world.worldWidth * 0.5;
           cameraRef.current.y = world.worldHeight * 0.5;
         } else {
-          const basePlayingZoom = viewW < 640 ? 0.52 : Math.max(0.62, fitZoom * 1.65);
+          const pLayout = getFactionLayout(world, 'player');
+          const basePlayingZoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, fitZoom * 2.1));
           cameraRef.current.zoom = basePlayingZoom;
-          cameraRef.current.x = 640;
-          cameraRef.current.y = world.worldHeight - 480;
+          cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
+          cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
         }
       }
     };
@@ -247,12 +301,34 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       cameraRef.current.y = ry * world.worldHeight;
     };
 
+    const triggerMoveOrder = (state: RtsMatchState, wx: number, wy: number) => {
+      const hitEnemyUnit = state.units.some(
+        (u) => u.faction !== 'player' && !u.isDead && Math.hypot(u.x - wx, u.y - wy) <= u.radius + 24
+      );
+      const hitEnemyBld = state.buildings.some(
+        (b) =>
+          b.faction !== 'player' &&
+          b.hp > 0 &&
+          Math.abs(b.x - wx) <= b.width * 0.58 &&
+          Math.abs(b.y - wy) <= b.height * 0.58
+      );
+      pointerState.targetReticleX = wx;
+      pointerState.targetReticleY = wy;
+      pointerState.targetReticleTimer = 0.7;
+      pointerState.targetReticleHostile = hitEnemyUnit || hitEnemyBld;
+
+      issueMoveArcCommand(state, state.selectedUnitIds, wx, wy, 'player');
+      gameAudio.playBuild();
+      callbacksRef.current.onHudSync(buildHudSnapshot(state));
+    };
+
     const handleTapOrClick = (wx: number, wy: number) => {
       const state = matchRef.current;
       if (state.activeBuildMode) {
         const result = placeBuilding(state, state.activeBuildMode, 'player', wx, wy);
         if (result.ok) {
           gameAudio.playBuild();
+          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[state.activeBuildMode]?.labelFa || 'ساخت', '#1D4ED8');
         } else if (result.reason) {
           state.lastEventMessage = result.reason;
           state.lastEventCounter += 1;
@@ -284,9 +360,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       }
 
       if (state.selectedUnitIds.length > 0) {
-        issueMoveArcCommand(state, state.selectedUnitIds, wx, wy, 'player');
-        gameAudio.playBuild();
-        callbacksRef.current.onHudSync(buildHudSnapshot(state));
+        triggerMoveOrder(state, wx, wy);
       }
     };
 
@@ -319,9 +393,19 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
         }
+        const selectedBld = state.buildings.find(
+          (b) => b.id === state.selectedBuildingId && b.faction === 'player' && b.kind === 'barracks'
+        );
         if (state.selectedUnitIds.length > 0) {
-          issueMoveArcCommand(state, state.selectedUnitIds, wx, wy, 'player');
-          gameAudio.playBuild();
+          triggerMoveOrder(state, wx, wy);
+        } else if (selectedBld) {
+          selectedBld.rallyX = Math.max(80, Math.min(state.worldWidth - 80, wx));
+          selectedBld.rallyY = Math.max(80, Math.min(state.worldHeight - 80, wy));
+          pointerState.targetReticleX = selectedBld.rallyX;
+          pointerState.targetReticleY = selectedBld.rallyY;
+          pointerState.targetReticleTimer = 0.65;
+          pointerState.targetReticleHostile = false;
+          state.lastEventMessage = 'نقطه تجمع پادگان تنظیم شد.';
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
         }
         return;
@@ -406,7 +490,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       handleTapOrClick(wx, wy);
     };
 
-    // Mobile & Android Touch Support (1-finger tap/drag/pan + 2-finger pinch-zoom & pan)
+    // Mobile & Android Touch Support
     const handleTouchStart = (e: TouchEvent) => {
       const state = matchRef.current;
       if (state.phase !== 'playing') return;
@@ -469,7 +553,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const t2 = e.touches[1];
         const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
         const scale = dist / pointerState.pinchStartDist;
-        cameraRef.current.zoom = Math.max(0.28, Math.min(1.55, pointerState.pinchStartZoom * scale));
+        cameraRef.current.zoom = Math.max(0.18, Math.min(1.65, pointerState.pinchStartZoom * scale));
 
         const midX = (t1.clientX + t2.clientX) * 0.5;
         const midY = (t1.clientY + t2.clientY) * 0.5;
@@ -564,8 +648,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
       userManualZoom = true;
-      const delta = e.deltaY > 0 ? -0.07 : 0.07;
-      cameraRef.current.zoom = Math.max(0.28, Math.min(1.55, cameraRef.current.zoom + delta));
+      const factor = e.deltaY > 0 ? 0.9 : 1.1;
+      cameraRef.current.zoom = Math.max(0.18, Math.min(1.65, cameraRef.current.zoom * factor));
     };
 
     const handleContextMenu = (e: MouseEvent) => e.preventDefault();
@@ -645,22 +729,22 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       const dt = Math.min(rawDt, 0.05);
       const state = matchRef.current;
 
-      const panSpeed = 680 / Math.max(0.35, cameraRef.current.zoom);
+      const panSpeed = 760 / Math.max(0.25, cameraRef.current.zoom);
       if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp')) cameraRef.current.y -= panSpeed * dt;
       if (keysPressed.has('KeyS') || keysPressed.has('ArrowDown')) cameraRef.current.y += panSpeed * dt;
       if (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft')) cameraRef.current.x -= panSpeed * dt;
       if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight')) cameraRef.current.x += panSpeed * dt;
 
-      const halfVisW = Math.min(state.worldWidth * 0.48, viewW / (2 * cameraRef.current.zoom));
-      const halfVisH = Math.min(state.worldHeight * 0.48, viewH / (2 * cameraRef.current.zoom));
+      const halfVisW = Math.min(state.worldWidth * 0.49, viewW / (2 * cameraRef.current.zoom));
+      const halfVisH = Math.min(state.worldHeight * 0.49, viewH / (2 * cameraRef.current.zoom));
       cameraRef.current.x = Math.max(halfVisW, Math.min(state.worldWidth - halfVisW, cameraRef.current.x));
       cameraRef.current.y = Math.max(halfVisH - 20, Math.min(state.worldHeight - halfVisH + 40, cameraRef.current.y));
 
       if (state.phase === 'title') {
         const panSpanX = Math.max(0, state.worldWidth * 0.5 - halfVisW);
         const panSpanY = Math.max(0, state.worldHeight * 0.5 - halfVisH);
-        cameraRef.current.x = state.worldWidth * 0.5 + Math.sin(now * 0.00022) * Math.min(140, panSpanX);
-        cameraRef.current.y = state.worldHeight * 0.5 + Math.cos(now * 0.00018) * Math.min(60, panSpanY);
+        cameraRef.current.x = state.worldWidth * 0.5 + Math.sin(now * 0.00022) * Math.min(180, panSpanX);
+        cameraRef.current.y = state.worldHeight * 0.5 + Math.cos(now * 0.00018) * Math.min(90, panSpanY);
       }
 
       if (state.phase === 'playing') {
@@ -668,9 +752,15 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         for (const ev of events) {
           if (ev.type === 'rifle') gameAudio.playRifle();
           else if (ev.type === 'cannon') gameAudio.playCannon();
-          else if (ev.type === 'build') gameAudio.playBuild();
-          else if (ev.type === 'coin') gameAudio.playCoin();
-          else if (ev.type === 'victory') gameAudio.playFanfare(true);
+          else if (ev.type === 'build') {
+            gameAudio.playBuild();
+            spawnPopup(popups, ev.x, ev.y - 24, 'ساختمان تکمیل شد', '#1D4ED8');
+          } else if (ev.type === 'coin') {
+            gameAudio.playCoin();
+            spawnPopup(popups, ev.x, ev.y - 18, '+$0.50 کوین', '#15803D');
+          } else if (ev.type === 'explosion') {
+            spawnPopup(popups, ev.x, ev.y - 14, 'انهدام!', '#B91C1C');
+          } else if (ev.type === 'victory') gameAudio.playFanfare(true);
           else if (ev.type === 'defeat') gameAudio.playFanfare(false);
         }
       }
@@ -686,13 +776,25 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         if (p.life <= 0) p.active = false;
       }
 
+      for (let i = 0; i < popups.length; i++) {
+        const fp = popups[i];
+        if (!fp.active) continue;
+        fp.life -= dt;
+        if (fp.life <= 0) fp.active = false;
+      }
+
+      if (pointerState.targetReticleTimer > 0) {
+        pointerState.targetReticleTimer = Math.max(0, pointerState.targetReticleTimer - dt);
+      }
+
       if (state.phase !== lastObservedPhase) {
         const prevPhase = lastObservedPhase;
         lastObservedPhase = state.phase;
         if (prevPhase === 'title' && state.phase === 'playing' && !userManualZoom) {
-          cameraRef.current.zoom = viewW < 640 ? 0.52 : Math.max(0.62, Math.min(0.84, viewW / 2100));
-          cameraRef.current.x = 640;
-          cameraRef.current.y = state.worldHeight - 480;
+          const pLayout = getFactionLayout(state, 'player');
+          cameraRef.current.zoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, viewW / 2150));
+          cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
+          cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
         }
         callbacksRef.current.onPhaseChange(state.phase);
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
@@ -712,14 +814,16 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         viewH,
         state,
         spritesRef.current,
+        crestsRef.current,
         cameraRef.current,
         particles,
+        popups,
         pointerState,
         now
       );
 
       const frameElapsed = performance.now() - frameStart;
-      const yieldMs = state.phase === 'title' ? 16 : frameElapsed > 6 ? 12 : 6;
+      const yieldMs = state.phase === 'title' ? 110 : frameElapsed > 8 ? Math.min(48, Math.round(frameElapsed + 14)) : 12;
       timeoutId = window.setTimeout(() => {
         if (!disposed) rafId = requestAnimationFrame(loop);
       }, yieldMs);
@@ -746,7 +850,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       window.removeEventListener('blur', clearInputs);
       document.removeEventListener('visibilitychange', clearInputs);
     };
-  }, [matchRef, spritesRef, cameraRef]);
+  }, [matchRef, spritesRef, crestsRef, cameraRef]);
 
   return (
     <div ref={containerRef} className="fixed inset-0 overflow-hidden bg-[#E5DEC9]">
@@ -774,14 +878,78 @@ function drawCroppedSprite(
   return true;
 }
 
+function renderTree(ctx: CanvasRenderingContext2D, tree: TreeProp, now: number, zoom: number): void {
+  const simplified = zoom < 0.34;
+  const sway = simplified ? 0 : Math.sin(now * 0.0018 + tree.swayOffset) * 2.2;
+  ctx.save();
+  ctx.translate(tree.x, tree.y);
+
+  if (!simplified) {
+    // Soft ground shadow
+    ctx.fillStyle = 'rgba(36, 34, 28, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(3, tree.radius * 0.55, tree.radius * 0.88, tree.radius * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Trunk
+  ctx.fillStyle = '#5C3A21';
+  ctx.fillRect(-3.5, 0, 7, tree.radius * 0.65);
+
+  if (tree.variant === 'pine') {
+    ctx.fillStyle = tree.tint;
+    ctx.strokeStyle = '#1E291B';
+    ctx.lineWidth = 1.4;
+    const layers = simplified ? 1 : 2;
+    for (let layer = 0; layer < layers; layer++) {
+      const yOff = -layer * (tree.radius * 0.58);
+      const halfW = tree.radius * (0.95 - layer * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(sway * (layer + 1) * 0.4, yOff - tree.radius * 1.15);
+      ctx.lineTo(-halfW, yOff + 4);
+      ctx.lineTo(halfW, yOff + 4);
+      ctx.closePath();
+      ctx.fill();
+      if (!simplified) ctx.stroke();
+    }
+  } else if (tree.variant === 'cypress') {
+    ctx.fillStyle = tree.tint;
+    ctx.strokeStyle = '#1E291B';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(sway * 0.5, -tree.radius * 0.62, tree.radius * 0.52, tree.radius * 1.25, sway * 0.02, 0, Math.PI * 2);
+    ctx.fill();
+    if (!simplified) ctx.stroke();
+  } else {
+    // Oak layered canopy
+    ctx.fillStyle = tree.tint;
+    ctx.strokeStyle = '#1E291B';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sway * 0.5, -tree.radius * 0.42, tree.radius * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    if (!simplified) {
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath();
+      ctx.arc(sway * 0.5 - tree.radius * 0.22, -tree.radius * 0.6, tree.radius * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
 function renderScene(
   ctx: CanvasRenderingContext2D,
   viewW: number,
   viewH: number,
   state: RtsMatchState,
   atlas: SpriteAtlas,
+  crests: CrestAtlas,
   cam: { x: number; y: number; zoom: number },
   particles: Particle[],
+  popups: FloatingPopup[],
   pointerState: {
     isDraggingMarquee: boolean;
     dragStartScreenX: number;
@@ -790,10 +958,16 @@ function renderScene(
     dragCurrentScreenY: number;
     hoverWorldX: number;
     hoverWorldY: number;
+    targetReticleX: number;
+    targetReticleY: number;
+    targetReticleTimer: number;
+    targetReticleHostile: boolean;
   },
   now: number
 ): void {
-  ctx.fillStyle = '#E6DFD1';
+  const palette = BIOME_PALETTES[state.biome] ?? BIOME_PALETTES.meadow;
+
+  ctx.fillStyle = '#E0D9C8';
   ctx.fillRect(0, 0, viewW, viewH);
 
   ctx.save();
@@ -805,72 +979,154 @@ function renderScene(
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
-  ctx.fillStyle = '#EDE7DA';
+  // Visible world bounds for fast frustum culling on massive 7600x4600 arenas
+  const halfW = viewW / (2 * cam.zoom) + 220;
+  const halfH = viewH / (2 * cam.zoom) + 220;
+  const visLeft = Math.max(0, cam.x - halfW);
+  const visRight = Math.min(state.worldWidth, cam.x + halfW);
+  const visTop = Math.max(0, cam.y - halfH);
+  const visBottom = Math.min(state.worldHeight, cam.y + halfH);
+
+  ctx.fillStyle = palette.groundColor;
   ctx.fillRect(0, 0, state.worldWidth, state.worldHeight);
-  ctx.strokeStyle = 'rgba(36, 34, 28, 0.06)';
+
+  // Grid culled & batched in one path, adaptive spacing at wide zoom
+  const gridStep = cam.zoom < 0.42 ? 320 : 160;
+  ctx.strokeStyle = palette.gridColor;
   ctx.lineWidth = 1;
-  for (let gx = 0; gx <= state.worldWidth; gx += 120) {
-    ctx.beginPath();
-    ctx.moveTo(gx, 0);
-    ctx.lineTo(gx, state.worldHeight);
-    ctx.stroke();
+  const startGx = Math.floor(visLeft / gridStep) * gridStep;
+  const startGy = Math.floor(visTop / gridStep) * gridStep;
+  ctx.beginPath();
+  for (let gx = startGx; gx <= visRight; gx += gridStep) {
+    ctx.moveTo(gx, visTop);
+    ctx.lineTo(gx, visBottom);
   }
-  for (let gy = 0; gy <= state.worldHeight; gy += 120) {
+  for (let gy = startGy; gy <= visBottom; gy += gridStep) {
+    ctx.moveTo(visLeft, gy);
+    ctx.lineTo(visRight, gy);
+  }
+  ctx.stroke();
+
+  // Topographic Hill Patches
+  for (const h of state.hills) {
+    if (h.x + h.rx < visLeft || h.x - h.rx > visRight || h.y + h.ry < visTop || h.y - h.ry > visBottom) {
+      continue;
+    }
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    ctx.rotate(h.rotation);
+    ctx.fillStyle = palette.hillColor;
+    ctx.strokeStyle = palette.hillStroke;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(0, gy);
-    ctx.lineTo(state.worldWidth, gy);
+    ctx.ellipse(0, 0, h.rx, h.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.stroke();
+
+    if (cam.zoom >= 0.35) {
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, h.rx * 0.62, h.ry * 0.62, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
-  ctx.save();
-  ctx.setLineDash([14, 10]);
-  ctx.strokeStyle = 'rgba(36, 34, 28, 0.18)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(state.worldWidth * 0.5, 45);
-  ctx.lineTo(state.worldWidth * 0.5, state.worldHeight - 45);
-  ctx.moveTo(45, state.worldHeight * 0.5);
-  ctx.lineTo(state.worldWidth - 45, state.worldHeight * 0.5);
-  ctx.stroke();
-  ctx.restore();
+  // Procedural Rivers & Bridges
+  for (const river of state.rivers) {
+    if (river.points.length < 2) continue;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
 
-  // Cross-river waterways scaled dynamically to arena size
-  ctx.save();
-  ctx.strokeStyle = 'rgba(37, 99, 235, 0.22)';
-  ctx.lineWidth = 34;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(state.worldWidth * 0.5, state.worldHeight * 0.09);
-  ctx.bezierCurveTo(
-    state.worldWidth * 0.46,
-    state.worldHeight * 0.34,
-    state.worldWidth * 0.54,
-    state.worldHeight * 0.66,
-    state.worldWidth * 0.5,
-    state.worldHeight * 0.91
-  );
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(state.worldWidth * 0.12, state.worldHeight * 0.5);
-  ctx.bezierCurveTo(
-    state.worldWidth * 0.32,
-    state.worldHeight * 0.44,
-    state.worldWidth * 0.68,
-    state.worldHeight * 0.56,
-    state.worldWidth * 0.88,
-    state.worldHeight * 0.5
-  );
-  ctx.stroke();
-  ctx.restore();
+    // Outer bank
+    ctx.strokeStyle = palette.riverBankColor;
+    ctx.lineWidth = river.width + 20;
+    ctx.beginPath();
+    ctx.moveTo(river.points[0].x, river.points[0].y);
+    for (let i = 1; i < river.points.length; i++) {
+      ctx.lineTo(river.points[i].x, river.points[i].y);
+    }
+    ctx.stroke();
 
+    // Main water channel
+    ctx.strokeStyle = palette.riverColor;
+    ctx.lineWidth = river.width;
+    ctx.stroke();
+
+    // Animated water current highlight
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([18, 22]);
+    ctx.lineDashOffset = -(now * 0.025);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Bridges
+    for (const br of river.bridges) {
+      ctx.save();
+      ctx.translate(br.x, br.y);
+      ctx.rotate(br.angle);
+      ctx.fillStyle = '#D6C7A9';
+      ctx.strokeStyle = '#24221C';
+      ctx.lineWidth = 2.2;
+      ctx.fillRect(-br.width * 0.5, -river.width * 0.72, br.width, river.width * 1.44);
+      ctx.strokeRect(-br.width * 0.5, -river.width * 0.72, br.width, river.width * 1.44);
+      ctx.strokeStyle = 'rgba(36, 34, 28, 0.35)';
+      ctx.lineWidth = 1.5;
+      for (let px = -br.width * 0.35; px <= br.width * 0.35; px += 18) {
+        ctx.beginPath();
+        ctx.moveTo(px, -river.width * 0.7);
+        ctx.lineTo(px, river.width * 0.7);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // Arena outer ink border
   ctx.strokeStyle = '#24221C';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(10, 10, state.worldWidth - 20, state.worldHeight - 20);
+  ctx.lineWidth = 5;
+  ctx.strokeRect(12, 12, state.worldWidth - 24, state.worldHeight - 24);
 
+  // Player Territory Perimeter Hint & Resource-Synergy Circles during Build Mode
+  if (state.activeBuildMode && state.phase === 'playing') {
+    const pZone = getFactionLayout(state, 'player').zoneBounds;
+    ctx.save();
+    ctx.setLineDash([16, 12]);
+    ctx.strokeStyle = 'rgba(29, 78, 216, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(pZone.minX, pZone.minY, pZone.maxX - pZone.minX, pZone.maxY - pZone.minY);
+    ctx.restore();
+  }
+
+  // Resource Nodes
   for (const node of state.resourceNodes) {
     if (node.remaining <= 0) continue;
+    if (node.x < visLeft - 80 || node.x > visRight + 80 || node.y < visTop - 80 || node.y > visBottom + 80) {
+      continue;
+    }
+
+    const showSynergy =
+      state.activeBuildMode &&
+      state.phase === 'playing' &&
+      ((state.activeBuildMode === 'farm' && (node.kind === 'water' || node.kind === 'wheat')) ||
+        (state.activeBuildMode === 'quarry' && (node.kind === 'wood' || node.kind === 'stone')));
+
     ctx.save();
     ctx.translate(node.x, node.y);
+
+    if (showSynergy) {
+      ctx.strokeStyle = 'rgba(21, 128, 61, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 210, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     if (node.kind === 'water') {
       ctx.fillStyle = 'rgba(37, 99, 235, 0.22)';
       ctx.beginPath();
@@ -943,6 +1199,15 @@ function renderScene(
     ctx.restore();
   }
 
+  // Procedural 2D Trees (visible frustum)
+  for (const tree of state.trees) {
+    if (tree.x < visLeft - 40 || tree.x > visRight + 40 || tree.y < visTop - 40 || tree.y > visBottom + 40) {
+      continue;
+    }
+    renderTree(ctx, tree, now, cam.zoom);
+  }
+
+  // Curved Tactical Arcs
   for (const arc of state.tacticalArcs) {
     const color = getFactionColor(arc.faction);
     ctx.save();
@@ -976,9 +1241,49 @@ function renderScene(
     ctx.restore();
   }
 
+  // Selected Barracks Rally Line
+  const selectedBld = state.buildings.find(
+    (b) => b.id === state.selectedBuildingId && b.faction === 'player' && b.kind === 'barracks' && b.hp > 0
+  );
+  if (selectedBld) {
+    ctx.save();
+    ctx.strokeStyle = '#1D4ED8';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(selectedBld.x, selectedBld.y);
+    ctx.lineTo(selectedBld.rallyX, selectedBld.rallyY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#1D4ED8';
+    ctx.beginPath();
+    ctx.arc(selectedBld.rallyX, selectedBld.rallyY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Target Command Reticle
+  if (pointerState.targetReticleTimer > 0) {
+    const tNorm = pointerState.targetReticleTimer / 0.7;
+    ctx.save();
+    ctx.translate(pointerState.targetReticleX, pointerState.targetReticleY);
+    ctx.globalAlpha = tNorm;
+    ctx.strokeStyle = pointerState.targetReticleHostile ? '#B91C1C' : '#1D4ED8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12 + (1 - tNorm) * 20, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   const sortedBuildings = [...state.buildings].sort((a, b) => a.y - b.y);
   for (const b of sortedBuildings) {
-    renderBuilding(ctx, b, atlas, state.selectedBuildingId === b.id, now);
+    if (b.x < visLeft - 140 || b.x > visRight + 140 || b.y < visTop - 140 || b.y > visBottom + 140) {
+      continue;
+    }
+    const crestId = state.factionCrests?.[b.faction] ?? 'crest5';
+    const labelOverride = b.faction === 'player' ? state.demoPlayerName || 'شما' : undefined;
+    renderBuilding(ctx, b, atlas, crests[crestId], state.selectedBuildingId === b.id, now, labelOverride);
   }
 
   if (state.activeBuildMode && state.phase === 'playing') {
@@ -991,10 +1296,10 @@ function renderScene(
       pointerState.hoverWorldY
     );
     ctx.save();
-    ctx.globalAlpha = 0.65;
-    ctx.fillStyle = valid ? 'rgba(21, 128, 61, 0.2)' : 'rgba(185, 28, 28, 0.25)';
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = valid ? 'rgba(21, 128, 61, 0.22)' : 'rgba(185, 28, 28, 0.26)';
     ctx.strokeStyle = valid ? '#15803D' : '#B91C1C';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.4;
     ctx.fillRect(
       pointerState.hoverWorldX - bp.width * 0.5,
       pointerState.hoverWorldY - bp.height * 0.5,
@@ -1012,6 +1317,9 @@ function renderScene(
 
   const sortedUnits = [...state.units].sort((a, b) => a.y - b.y);
   for (const u of sortedUnits) {
+    if (u.x < visLeft - 60 || u.x > visRight + 60 || u.y < visTop - 60 || u.y > visBottom + 60) {
+      continue;
+    }
     renderUnit(ctx, u, atlas, state.selectedUnitIds.includes(u.id));
   }
 
@@ -1048,6 +1356,22 @@ function renderScene(
     ctx.restore();
   }
 
+  for (let i = 0; i < popups.length; i++) {
+    const fp = popups[i];
+    if (!fp.active) continue;
+    const progress = 1 - fp.life / fp.maxLife;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, fp.life / fp.maxLife);
+    ctx.font = 'bold 13px Vazirmatn, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#F9F7F2';
+    ctx.strokeText(fp.text, fp.x, fp.y - progress * 26);
+    ctx.fillStyle = fp.color;
+    ctx.fillText(fp.text, fp.x, fp.y - progress * 26);
+    ctx.restore();
+  }
+
   ctx.restore();
 
   if (state.phase === 'playing' || state.phase === 'paused') {
@@ -1078,16 +1402,36 @@ function renderMinimap(
   state: RtsMatchState,
   cam: { x: number; y: number; zoom: number }
 ): void {
+  const palette = BIOME_PALETTES[state.biome] ?? BIOME_PALETTES.meadow;
   const mm = getMinimapRect(viewW, viewH, state.worldWidth, state.worldHeight);
   const sx = mm.w / state.worldWidth;
   const sy = mm.h / state.worldHeight;
 
   ctx.save();
-  ctx.fillStyle = 'rgba(249, 247, 242, 0.92)';
+  ctx.fillStyle = palette.groundColor;
   ctx.fillRect(mm.x, mm.y, mm.w, mm.h);
   ctx.strokeStyle = '#24221C';
   ctx.lineWidth = 2;
   ctx.strokeRect(mm.x, mm.y, mm.w, mm.h);
+
+  // Rivers on minimap
+  ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
+  ctx.lineWidth = 2;
+  for (const r of state.rivers) {
+    if (r.points.length < 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(mm.x + r.points[0].x * sx, mm.y + r.points[0].y * sy);
+    for (let i = 1; i < r.points.length; i++) {
+      ctx.lineTo(mm.x + r.points[i].x * sx, mm.y + r.points[i].y * sy);
+    }
+    ctx.stroke();
+  }
+
+  // Trees on minimap
+  ctx.fillStyle = 'rgba(21, 128, 61, 0.45)';
+  for (const t of state.trees) {
+    ctx.fillRect(mm.x + t.x * sx - 0.8, mm.y + t.y * sy - 0.8, 1.6, 1.6);
+  }
 
   for (const n of state.resourceNodes) {
     if (n.remaining <= 0) continue;
@@ -1134,8 +1478,10 @@ function renderBuilding(
   ctx: CanvasRenderingContext2D,
   b: Building,
   atlas: SpriteAtlas,
+  crestImg: HTMLImageElement | undefined,
   isSelected: boolean,
-  now: number
+  now: number,
+  labelOverride?: string
 ): void {
   const factionColor = getFactionColor(b.faction);
   ctx.save();
@@ -1150,7 +1496,7 @@ function renderBuilding(
 
   if (isSelected) {
     ctx.strokeStyle = factionColor;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.strokeRect(-b.width * 0.56, -b.height * 0.56, b.width * 1.12, b.height * 1.12);
   }
 
@@ -1162,21 +1508,41 @@ function renderBuilding(
       ctx.fillStyle = '#24221C';
       ctx.fillRect(-b.width * 0.4, -b.height * 0.4, b.width * 0.8, b.height * 0.85);
     }
-    const wave = Math.sin(now * 0.005 + b.x) * 2.5;
-    drawCroppedSprite(ctx, atlas, 'flag', 20, -b.height * 0.62 + wave * 0.25, 62, 62);
-    const emblemCycle: SpriteKey[] = ['rifle_square', 'rifle_diamond', 'rifle_scout', 'rifle_elite'];
-    const emblemKey: SpriteKey =
-      b.faction === 'player'
-        ? 'rifle_square'
-        : emblemCycle[Math.max(0, parseInt(b.faction.split('_')[1] || '1', 10)) % emblemCycle.length];
-    drawCroppedSprite(ctx, atlas, emblemKey, 31, -b.height * 0.72 + wave * 0.25, 18, 18);
+    const wave = Math.sin(now * 0.005 + b.x) * 2.2;
+    const poleX = 16;
+    const poleTopY = -b.height * 0.88;
+    const poleBaseY = -b.height * 0.42;
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(poleX, poleBaseY);
+    ctx.lineTo(poleX, poleTopY);
+    ctx.stroke();
 
+    const fx = poleX + 1;
+    const fy = poleTopY + 2 + wave * 0.3;
+    const fw = 32;
+    const fh = 22;
+    if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.drawImage(crestImg, fx + 1, fy + 1, fw - 2, fh - 2);
+      ctx.strokeStyle = factionColor;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(fx, fy, fw, fh);
+      ctx.restore();
+    } else {
+      drawCroppedSprite(ctx, atlas, 'flag', 20, -b.height * 0.64 + wave * 0.25, 48, 48);
+    }
+
+    const label = labelOverride || FACTION_META[b.faction].labelFa;
     ctx.fillStyle = factionColor;
-    ctx.fillRect(-30, b.height * 0.54, 60, 16);
+    ctx.fillRect(-38, b.height * 0.54, 76, 17);
     ctx.fillStyle = '#FFFFFF';
     ctx.font = 'bold 10px Vazirmatn, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(FACTION_META[b.faction].labelFa, 0, b.height * 0.54 + 12);
+    ctx.fillText(label.slice(0, 14), 0, b.height * 0.54 + 12);
   } else if (b.kind === 'house') {
     const drawn = drawCroppedSprite(ctx, atlas, 'house', 0, 0, b.width, b.height);
     if (!drawn) {
@@ -1189,17 +1555,27 @@ function renderBuilding(
       drawCroppedSprite(ctx, atlas, 'apartment_mid', 0, 0, b.width, b.height);
     }
   } else if (b.kind === 'barracks') {
-    drawCroppedSprite(ctx, atlas, 'apartment_mid', -16, -4, b.width * 0.52, b.height * 0.9);
-    ctx.strokeStyle = factionColor;
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 3; i++) {
-      const tx = 14 + i * 13;
-      const ty = 22;
-      ctx.beginPath();
-      ctx.moveTo(tx - 6, ty);
-      ctx.lineTo(tx, ty - 18);
-      ctx.lineTo(tx + 6, ty);
-      ctx.stroke();
+    const drawn = drawCroppedSprite(ctx, atlas, 'barracks', 0, 0, b.width, b.height);
+    if (!drawn) {
+      drawCroppedSprite(ctx, atlas, 'apartment_mid', -12, -2, b.width * 0.55, b.height * 0.88);
+    }
+    // Fly the chosen faction crest cleanly inside the barracks' upper-left flag rect (damnegsvg.svg)
+    const flagX = -b.width * 0.5 + b.width * 0.135;
+    const flagY = -b.height * 0.5 + 1;
+    const flagW = Math.max(26, b.width * 0.31);
+    const flagH = Math.max(18, b.height * 0.21);
+    if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(flagX, flagY, flagW, flagH);
+      ctx.drawImage(crestImg, flagX + 1, flagY + 1, flagW - 2, flagH - 2);
+      ctx.strokeStyle = factionColor;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(flagX, flagY, flagW, flagH);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = factionColor;
+      ctx.fillRect(flagX, flagY, flagW, flagH);
     }
   } else if (b.kind === 'farm') {
     ctx.fillStyle = '#FEF3C7';

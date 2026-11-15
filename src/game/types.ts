@@ -14,6 +14,55 @@ export type EnemyFaction =
 
 export type Faction = 'player' | EnemyFaction;
 export type TensionPhase = 'breathing' | 'skirmish' | 'intense' | 'total_war';
+export type DifficultyLevel = 'normal' | 'hard' | 'brutal';
+
+export type CrestId =
+  | 'crest0'
+  | 'crest1'
+  | 'crest2'
+  | 'crest3'
+  | 'crest4'
+  | 'crest5'
+  | 'crest6'
+  | 'crest7'
+  | 'crest8'
+  | 'crest9'
+  | 'crest10'
+  | 'black_knight'
+  | 'white_knight';
+
+export type TerrainBiome = 'meadow' | 'steppe' | 'highland' | 'riverlands';
+
+export interface TreeProp {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  variant: 'pine' | 'oak' | 'cypress';
+  swayOffset: number;
+  tint: string;
+}
+
+export interface RiverBridge {
+  x: number;
+  y: number;
+  angle: number;
+  width: number;
+}
+
+export interface RiverPath {
+  points: Array<{ x: number; y: number }>;
+  width: number;
+  bridges: RiverBridge[];
+}
+
+export interface HillPatch {
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
+  rotation: number;
+}
 
 export type GameMode = 'demo' | 'live';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
@@ -151,10 +200,21 @@ export interface Particle {
   color: string;
 }
 
+export interface FloatingPopup {
+  active: boolean;
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
 export interface EnemyCastleStatus {
   faction: EnemyFaction;
   labelFa: string;
   color: string;
+  crestId: CrestId;
   hp: number;
   maxHp: number;
 }
@@ -174,11 +234,27 @@ export interface MatchStats {
   breathingRemainingSec: number;
 }
 
+export interface FactionBaseLayout {
+  castleX: number;
+  castleY: number;
+  dirX: number;
+  dirY: number;
+  frontAngle: number;
+  zoneBounds: { minX: number; maxX: number; minY: number; maxY: number };
+}
+
 export interface RtsMatchState {
   worldWidth: number;
   worldHeight: number;
+  terrainSeed: number;
+  biome: TerrainBiome;
+  biomeLabelFa: string;
+  difficulty: DifficultyLevel;
   mode: GameMode;
   demoPlayerName: string;
+  playerCrestId: CrestId;
+  factionCrests: Record<Faction, CrestId>;
+  factionLayouts: Record<Faction, FactionBaseLayout>;
   phase: GamePhase;
   outcome: GameOutcome;
   activeEnemyFactions: EnemyFaction[];
@@ -187,6 +263,9 @@ export interface RtsMatchState {
   factionRationEfficiency: Record<Faction, number>;
   buildings: Building[];
   units: Unit[];
+  trees: TreeProp[];
+  rivers: RiverPath[];
+  hills: HillPatch[];
   resourceNodes: ResourceNode[];
   projectiles: Projectile[];
   tacticalArcs: TacticalArc[];
@@ -220,6 +299,7 @@ export interface WalletProfile {
   username: string;
   walletAddress: string;
   providerType: WalletProviderType;
+  selectedCrest?: CrestId;
   coinBalance: number;
   earnedCoins?: number;
   earnedUsd?: number;

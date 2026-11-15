@@ -1,3 +1,4 @@
+import { DEFAULT_CREST_ID, assignFactionCrests, isValidCrestId } from './crests';
 import {
   BUILDING_BLUEPRINTS,
   UNIT_BLUEPRINTS,
@@ -8,15 +9,22 @@ import {
   deductUnitCost,
 } from './economy';
 import {
+  generateFactionLayouts,
+  generateProceduralTerrain,
+  generateRandomMapSeed,
+} from './terrain';
+import {
   Building,
   BuildingKind,
+  CrestId,
+  DifficultyLevel,
   EnemyCastleStatus,
   EnemyFaction,
   Faction,
+  FactionBaseLayout,
   GameMode,
   Particle,
   Projectile,
-  ResourceNode,
   Resources,
   RtsMatchState,
   TensionPhase,
@@ -25,8 +33,8 @@ import {
   UnitRole,
 } from './types';
 
-export const WORLD_WIDTH = 3400;
-export const WORLD_HEIGHT = 2040;
+export const WORLD_WIDTH = 5200;
+export const WORLD_HEIGHT = 3200;
 export const BREATHING_PHASE_SECONDS = 42;
 export const MIN_LIVE_ENEMIES = 3;
 export const MAX_ENEMIES = 12;
@@ -63,132 +71,132 @@ export const FACTION_META: Record<Faction, FactionMetaEntry> = {
   player: {
     labelFa: 'شما',
     color: '#1D4ED8',
-    castleX: 280,
-    castleY: WORLD_HEIGHT - 300,
+    castleX: 340,
+    castleY: WORLD_HEIGHT - 340,
     frontAngle: -0.45,
     dirX: 1,
     dirY: -1,
-    zoneBounds: { minX: 70, maxX: 1900, minY: 880, maxY: WORLD_HEIGHT - 70 },
+    zoneBounds: { minX: 70, maxX: 2200, minY: 1600, maxY: WORLD_HEIGHT - 70 },
   },
   enemy_1: {
     labelFa: 'سرخ',
     color: '#B91C1C',
-    castleX: 3120,
-    castleY: 310,
+    castleX: 4700,
+    castleY: 380,
     frontAngle: Math.PI - 0.45,
     dirX: -1,
     dirY: 1,
-    zoneBounds: { minX: 1820, maxX: 3330, minY: 70, maxY: 960 },
+    zoneBounds: { minX: 3600, maxX: 5100, minY: 70, maxY: 1400 },
   },
   enemy_2: {
     labelFa: 'بنفش',
     color: '#7C3AED',
-    castleX: 280,
-    castleY: 300,
+    castleX: 340,
+    castleY: 360,
     frontAngle: 0.45,
     dirX: 1,
     dirY: 1,
-    zoneBounds: { minX: 70, maxX: 1580, minY: 70, maxY: 940 },
+    zoneBounds: { minX: 70, maxX: 1800, minY: 70, maxY: 1400 },
   },
   enemy_3: {
     labelFa: 'کهربایی',
     color: '#C2410C',
-    castleX: 3120,
-    castleY: WORLD_HEIGHT - 300,
+    castleX: 4700,
+    castleY: WORLD_HEIGHT - 360,
     frontAngle: -Math.PI + 0.45,
     dirX: -1,
     dirY: -1,
-    zoneBounds: { minX: 1820, maxX: 3330, minY: 1060, maxY: WORLD_HEIGHT - 70 },
+    zoneBounds: { minX: 3600, maxX: 5100, minY: 1800, maxY: WORLD_HEIGHT - 70 },
   },
   enemy_4: {
     labelFa: 'سبز تیره',
     color: '#15803D',
-    castleX: 1700,
-    castleY: 280,
+    castleX: 2600,
+    castleY: 340,
     frontAngle: Math.PI * 0.5,
     dirX: 0,
     dirY: 1,
-    zoneBounds: { minX: 900, maxX: 2500, minY: 70, maxY: 850 },
+    zoneBounds: { minX: 1500, maxX: 3600, minY: 70, maxY: 1200 },
   },
   enemy_5: {
     labelFa: 'زرشکی',
     color: '#9F1239',
-    castleX: 3100,
-    castleY: 1020,
+    castleX: 4700,
+    castleY: 1600,
     frontAngle: Math.PI,
     dirX: -1,
     dirY: 0,
-    zoneBounds: { minX: 2100, maxX: 3330, minY: 500, maxY: 1500 },
+    zoneBounds: { minX: 3600, maxX: 5100, minY: 900, maxY: 2300 },
   },
   enemy_6: {
     labelFa: 'فیروزه‌ای',
     color: '#0F766E',
-    castleX: 1000,
-    castleY: 300,
+    castleX: 1500,
+    castleY: 380,
     frontAngle: 0.9,
     dirX: 1,
     dirY: 1,
-    zoneBounds: { minX: 400, maxX: 1700, minY: 70, maxY: 900 },
+    zoneBounds: { minX: 700, maxX: 2300, minY: 70, maxY: 1200 },
   },
   enemy_7: {
     labelFa: 'نیلی',
     color: '#4338CA',
-    castleX: 2400,
-    castleY: 300,
+    castleX: 3700,
+    castleY: 380,
     frontAngle: 2.2,
     dirX: -1,
     dirY: 1,
-    zoneBounds: { minX: 1700, maxX: 3000, minY: 70, maxY: 900 },
+    zoneBounds: { minX: 2900, maxX: 4500, minY: 70, maxY: 1200 },
   },
   enemy_8: {
     labelFa: 'نارنجی',
     color: '#D97706',
-    castleX: 2050,
-    castleY: 1720,
+    castleX: 3200,
+    castleY: 2700,
     frontAngle: -2.5,
     dirX: -1,
     dirY: -1,
-    zoneBounds: { minX: 1350, maxX: 2700, minY: 1100, maxY: 1960 },
+    zoneBounds: { minX: 2400, maxX: 4000, minY: 1900, maxY: 3100 },
   },
   enemy_9: {
     labelFa: 'خاکستری',
     color: '#374151',
-    castleX: 950,
-    castleY: 800,
+    castleX: 1400,
+    castleY: 1200,
     frontAngle: 1.3,
     dirX: -1,
     dirY: 1,
-    zoneBounds: { minX: 400, maxX: 1500, minY: 350, maxY: 1200 },
+    zoneBounds: { minX: 700, maxX: 2100, minY: 600, maxY: 1800 },
   },
   enemy_10: {
     labelFa: 'قهوه‌ای',
     color: '#78350F',
-    castleX: 2450,
-    castleY: 920,
+    castleX: 3800,
+    castleY: 1500,
     frontAngle: Math.PI - 0.3,
     dirX: -1,
     dirY: 1,
-    zoneBounds: { minX: 1850, maxX: 3000, minY: 500, maxY: 1400 },
+    zoneBounds: { minX: 3000, maxX: 4600, minY: 900, maxY: 2200 },
   },
   enemy_11: {
     labelFa: 'سرمه‌ای',
     color: '#1E3A8A',
-    castleX: 1700,
-    castleY: 720,
+    castleX: 2600,
+    castleY: 1100,
     frontAngle: Math.PI * 0.65,
     dirX: -1,
     dirY: 1,
-    zoneBounds: { minX: 1100, maxX: 2300, minY: 350, maxY: 1250 },
+    zoneBounds: { minX: 1800, maxX: 3400, minY: 500, maxY: 1700 },
   },
   enemy_12: {
     labelFa: 'ارغوانی',
     color: '#A21CAF',
-    castleX: 2780,
-    castleY: 1420,
+    castleX: 4200,
+    castleY: 2250,
     frontAngle: -2.8,
     dirX: -1,
     dirY: -1,
-    zoneBounds: { minX: 2100, maxX: 3300, minY: 900, maxY: 1950 },
+    zoneBounds: { minX: 3400, maxX: 5000, minY: 1500, maxY: 3000 },
   },
 };
 
@@ -202,6 +210,12 @@ export interface StepResult {
   events: SimEvent[];
 }
 
+export interface MatchCreateOptions {
+  crestId?: CrestId;
+  mapSeed?: number;
+  difficulty?: DifficultyLevel;
+}
+
 export function clampEnemyCount(count: number, min = 1, max = MAX_ENEMIES): number {
   const n = Math.floor(Number(count));
   if (!Number.isFinite(n)) return min;
@@ -213,9 +227,9 @@ export function rollRandomLiveEnemyCount(): number {
 }
 
 export function getArenaDimensions(enemyCount: number): { width: number; height: number } {
-  if (enemyCount <= 4) return { width: 3400, height: 2040 };
-  if (enemyCount <= 8) return { width: 4100, height: 2460 };
-  return { width: 4800, height: 2880 };
+  if (enemyCount <= 4) return { width: 5200, height: 3200 };
+  if (enemyCount <= 8) return { width: 6400, height: 3900 };
+  return { width: 7600, height: 4600 };
 }
 
 export function computeTensionPhase(elapsedSeconds: number): {
@@ -244,19 +258,20 @@ function nextId(state: RtsMatchState, prefix: string): string {
 
 function defaultResources(): Resources {
   return {
-    water: 240,
-    wheat: 240,
-    wood: 290,
-    stone: 240,
+    water: 280,
+    wheat: 280,
+    wood: 340,
+    stone: 280,
   };
 }
 
-function defaultAiResources(): Resources {
+function defaultAiResources(difficulty: DifficultyLevel): Resources {
+  const bonus = difficulty === 'brutal' ? 90 : difficulty === 'hard' ? 30 : 0;
   return {
-    water: 240,
-    wheat: 240,
-    wood: 290,
-    stone: 240,
+    water: 260 + bonus,
+    wheat: 260 + bonus,
+    wood: 310 + bonus,
+    stone: 260 + bonus,
   };
 }
 
@@ -264,75 +279,8 @@ export function getFactionColor(faction: Faction): string {
   return FACTION_META[faction].color;
 }
 
-interface BasePlacement {
-  castleX: number;
-  castleY: number;
-  dirX: number;
-  dirY: number;
-  frontAngle: number;
-  zoneBounds: { minX: number; maxX: number; minY: number; maxY: number };
-}
-
-function computeBasePlacement(
-  faction: Faction,
-  enemyCount: number,
-  worldW: number,
-  worldH: number
-): BasePlacement {
-  if (faction === 'player') {
-    return {
-      castleX: 280,
-      castleY: worldH - 300,
-      dirX: 1,
-      dirY: -1,
-      frontAngle: -0.45,
-      zoneBounds: { minX: 70, maxX: Math.round(worldW * 0.54), minY: Math.round(worldH * 0.44), maxY: worldH - 70 },
-    };
-  }
-
-  const idx = ENEMY_FACTIONS.indexOf(faction);
-  // Pre-planned spread slots keeping player SW corner clear (>= 1150px away) and >= 680px between castles
-  const normalizedSlots: Array<[number, number]> = [
-    [0.91, 0.14], // NE corner
-    [0.11, 0.14], // NW corner
-    [0.91, 0.85], // SE corner
-    [0.50, 0.13], // N center
-    [0.90, 0.50], // E center
-    [0.31, 0.16], // NNW
-    [0.71, 0.15], // NNE
-    [0.64, 0.85], // SSE
-    [0.24, 0.41], // Mid-NW
-    [0.72, 0.46], // Mid-E
-    [0.49, 0.40], // Center-N
-    [0.76, 0.68], // Mid-SE
-  ];
-
-  const [nx, ny] = normalizedSlots[Math.max(0, idx) % normalizedSlots.length];
-  // Scale cleanly for low vs high counts
-  const cx = Math.round(Math.max(240, Math.min(worldW - 240, nx * worldW)));
-  const cy = Math.round(Math.max(230, Math.min(worldH - 230, ny * worldH)));
-
-  const playerX = 280;
-  const playerY = worldH - 300;
-  const toPlayerAngle = Math.atan2(playerY - cy, playerX - cx);
-  const dirX = Math.cos(toPlayerAngle) >= 0 ? 1 : -1;
-  const dirY = Math.sin(toPlayerAngle) >= 0 ? 1 : -1;
-  const padX = enemyCount <= 4 ? 560 : 420;
-  const padY = enemyCount <= 4 ? 420 : 330;
-
-  return {
-    castleX: cx,
-    castleY: cy,
-    dirX,
-    dirY,
-    frontAngle: toPlayerAngle,
-    zoneBounds: {
-      minX: Math.max(70, cx - padX),
-      maxX: Math.min(worldW - 70, cx + padX),
-      minY: Math.max(70, cy - padY),
-      maxY: Math.min(worldH - 70, cy + padY),
-    },
-  };
+export function getFactionLayout(state: RtsMatchState, faction: Faction): FactionBaseLayout {
+  return state.factionLayouts?.[faction] ?? FACTION_META[faction];
 }
 
 export function createBuilding(
@@ -345,7 +293,7 @@ export function createBuilding(
   dirOverride?: { dirX: number; dirY: number }
 ): Building {
   const bp = BUILDING_BLUEPRINTS[kind];
-  const meta = dirOverride ?? FACTION_META[faction];
+  const meta = dirOverride ?? getFactionLayout(state, faction);
   return {
     id: nextId(state, 'bld'),
     kind,
@@ -357,8 +305,8 @@ export function createBuilding(
     hp: bp.maxHp,
     maxHp: bp.maxHp,
     buildProgress,
-    rallyX: Math.max(90, Math.min(state.worldWidth - 90, x + meta.dirX * 190)),
-    rallyY: Math.max(90, Math.min(state.worldHeight - 90, y + meta.dirY * 110)),
+    rallyX: Math.max(90, Math.min(state.worldWidth - 90, x + meta.dirX * 210)),
+    rallyY: Math.max(90, Math.min(state.worldHeight - 90, y + meta.dirY * 130)),
     hitFlash: 0,
   };
 }
@@ -373,7 +321,7 @@ export function createUnit(
   frontAngleOverride?: number
 ): Unit {
   const bp = UNIT_BLUEPRINTS[kind];
-  const angle = frontAngleOverride ?? FACTION_META[faction].frontAngle;
+  const angle = frontAngleOverride ?? getFactionLayout(state, faction).frontAngle;
   return {
     id: nextId(state, 'unt'),
     kind,
@@ -426,7 +374,8 @@ export function countFactionUnits(units: Unit[], faction: Faction): number {
 
 function buildEnemyCastleStatuses(
   buildings: Building[],
-  activeEnemies: EnemyFaction[]
+  activeEnemies: EnemyFaction[],
+  factionCrests: Record<Faction, CrestId>
 ): EnemyCastleStatus[] {
   return activeEnemies.map((faction) => {
     const castle = buildings.find((b) => b.faction === faction && b.kind === 'castle');
@@ -434,6 +383,7 @@ function buildEnemyCastleStatuses(
       faction,
       labelFa: FACTION_META[faction].labelFa,
       color: FACTION_META[faction].color,
+      crestId: factionCrests[faction] ?? 'crest1',
       hp: Math.max(0, Math.round(castle?.hp ?? 0)),
       maxHp: castle?.maxHp ?? BUILDING_BLUEPRINTS.castle.maxHp,
     };
@@ -443,7 +393,7 @@ function buildEnemyCastleStatuses(
 function spawnBaseForFaction(
   state: RtsMatchState,
   faction: Faction,
-  placement: BasePlacement
+  placement: FactionBaseLayout
 ): Building {
   const cx = placement.castleX;
   const cy = placement.castleY;
@@ -451,15 +401,15 @@ function spawnBaseForFaction(
   const dy = placement.dirY;
 
   const castle = createBuilding(state, 'castle', faction, cx, cy, 1, placement);
-  const house1 = createBuilding(state, 'house', faction, cx + dx * 155, cy - dy * 80, 1, placement);
-  const apt1 = createBuilding(state, 'apartment', faction, cx + dx * 55, cy + dy * 165, 1, placement);
-  const barracks = createBuilding(state, 'barracks', faction, cx + dx * 255, cy + dy * 130, 1, placement);
-  const farm = createBuilding(state, 'farm', faction, cx - dx * 65, cy + dy * 155, 1, placement);
+  const house1 = createBuilding(state, 'house', faction, cx + dx * 165, cy - dy * 88, 1, placement);
+  const apt1 = createBuilding(state, 'apartment', faction, cx + dx * 60, cy + dy * 175, 1, placement);
+  const barracks = createBuilding(state, 'barracks', faction, cx + dx * 270, cy + dy * 140, 1, placement);
+  const farm = createBuilding(state, 'farm', faction, cx - dx * 70, cy + dy * 160, 1, placement);
 
   state.buildings.push(castle, house1, apt1, barracks, farm);
 
-  const fx = Math.max(120, Math.min(state.worldWidth - 120, cx + dx * 370));
-  const fy = Math.max(120, Math.min(state.worldHeight - 120, cy + dy * 210));
+  const fx = Math.max(140, Math.min(state.worldWidth - 140, cx + dx * 390));
+  const fy = Math.max(140, Math.min(state.worldHeight - 140, cy + dy * 230));
   const u1 = createUnit(state, 'rifle_square', faction, fx - 25, fy - 65, 'defender', placement.frontAngle);
   const u2 = createUnit(state, 'rifle_square', faction, fx + 15, fy - 20, 'defender', placement.frontAngle);
   const u3 = createUnit(state, 'rifle_diamond', faction, fx + 25, fy + 28, 'skirmisher', placement.frontAngle);
@@ -473,7 +423,7 @@ function spawnBaseForFaction(
     cx: fx,
     cy: fy,
     facingAngle: placement.frontAngle,
-    radius: 115,
+    radius: 120,
     cohesionPct: 100,
     ttl: 9999,
   });
@@ -481,39 +431,12 @@ function spawnBaseForFaction(
   return barracks;
 }
 
-function buildResourceNodes(worldW: number, worldH: number): ResourceNode[] {
-  const rx = (t: number) => Math.round(t * worldW);
-  const ry = (t: number) => Math.round(t * worldH);
-  return [
-    // Crossroads & Central Contest Zone
-    { id: 'res_c_st1', kind: 'stone', x: rx(0.50), y: ry(0.41), radius: 44, remaining: 2600, maxAmount: 2600 },
-    { id: 'res_c_st2', kind: 'stone', x: rx(0.50), y: ry(0.59), radius: 44, remaining: 2600, maxAmount: 2600 },
-    { id: 'res_c_wd1', kind: 'wood', x: rx(0.43), y: ry(0.50), radius: 44, remaining: 2600, maxAmount: 2600 },
-    { id: 'res_c_wd2', kind: 'wood', x: rx(0.57), y: ry(0.50), radius: 44, remaining: 2600, maxAmount: 2600 },
-    // West flank (near Player expansion)
-    { id: 'res_w_wa', kind: 'water', x: rx(0.19), y: ry(0.56), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_w_wh', kind: 'wheat', x: rx(0.30), y: ry(0.62), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_w_wd', kind: 'wood', x: rx(0.14), y: ry(0.65), radius: 40, remaining: 2000, maxAmount: 2000 },
-    // North flank
-    { id: 'res_n_wa', kind: 'water', x: rx(0.50), y: ry(0.22), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_n_wh', kind: 'wheat', x: rx(0.39), y: ry(0.27), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_n_st', kind: 'stone', x: rx(0.61), y: ry(0.26), radius: 42, remaining: 2200, maxAmount: 2200 },
-    // East flank
-    { id: 'res_e_wa', kind: 'water', x: rx(0.81), y: ry(0.50), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_e_wh', kind: 'wheat', x: rx(0.69), y: ry(0.50), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_e_wd', kind: 'wood', x: rx(0.86), y: ry(0.60), radius: 40, remaining: 2000, maxAmount: 2000 },
-    // South flank
-    { id: 'res_s_wa', kind: 'water', x: rx(0.45), y: ry(0.82), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_s_wh', kind: 'wheat', x: rx(0.35), y: ry(0.77), radius: 46, remaining: 2200, maxAmount: 2200 },
-    { id: 'res_s_st', kind: 'stone', x: rx(0.56), y: ry(0.77), radius: 42, remaining: 2200, maxAmount: 2200 },
-  ];
-}
-
 export function createInitialMatchState(
   phase: 'title' | 'playing' = 'playing',
   mode: GameMode = 'demo',
   demoPlayerName = 'فرمانده',
-  requestedEnemyCount?: number
+  requestedEnemyCount?: number,
+  options?: MatchCreateOptions
 ): RtsMatchState {
   const enemyCount =
     mode === 'live'
@@ -524,6 +447,29 @@ export function createInitialMatchState(
 
   const activeEnemyFactions = ENEMY_FACTIONS.slice(0, enemyCount);
   const { width: worldWidth, height: worldHeight } = getArenaDimensions(enemyCount);
+  const terrainSeed = options?.mapSeed ?? generateRandomMapSeed();
+  const difficulty: DifficultyLevel = options?.difficulty ?? 'hard';
+  const playerCrestId: CrestId =
+    options?.crestId && isValidCrestId(options.crestId) ? options.crestId : DEFAULT_CREST_ID;
+
+  const factionCrests = assignFactionCrests(playerCrestId, activeEnemyFactions);
+  const factionLayouts = generateFactionLayouts(terrainSeed, activeEnemyFactions, worldWidth, worldHeight);
+
+  const baseCenters: Array<{ x: number; y: number }> = [
+    { x: factionLayouts.player.castleX, y: factionLayouts.player.castleY },
+    ...activeEnemyFactions.map((ef) => ({
+      x: factionLayouts[ef].castleX,
+      y: factionLayouts[ef].castleY,
+    })),
+  ];
+
+  const terrain = generateProceduralTerrain({
+    seed: terrainSeed,
+    worldW: worldWidth,
+    worldH: worldHeight,
+    enemyCount,
+    baseCenters,
+  });
 
   const factionResources = {} as Record<Faction, Resources>;
   const factionPopCap = {} as Record<Faction, number>;
@@ -537,7 +483,7 @@ export function createInitialMatchState(
 
   for (let i = 0; i < ENEMY_FACTIONS.length; i++) {
     const ef = ENEMY_FACTIONS[i];
-    factionResources[ef] = defaultAiResources();
+    factionResources[ef] = defaultAiResources(difficulty);
     factionPopCap[ef] = 20;
     factionRationEfficiency[ef] = 1;
     aiTickTimers[ef] = 1.6 + (i % 4) * 0.55;
@@ -547,8 +493,15 @@ export function createInitialMatchState(
   const state: RtsMatchState = {
     worldWidth,
     worldHeight,
+    terrainSeed,
+    biome: terrain.palette.biome,
+    biomeLabelFa: terrain.palette.labelFa,
+    difficulty,
     mode,
     demoPlayerName,
+    playerCrestId,
+    factionCrests,
+    factionLayouts,
     phase,
     outcome: 'none',
     activeEnemyFactions,
@@ -557,7 +510,10 @@ export function createInitialMatchState(
     factionRationEfficiency,
     buildings: [],
     units: [],
-    resourceNodes: buildResourceNodes(worldWidth, worldHeight),
+    trees: terrain.trees,
+    rivers: terrain.rivers,
+    hills: terrain.hills,
+    resourceNodes: terrain.resourceNodes,
     projectiles: [],
     tacticalArcs: [],
     trainingQueue: [],
@@ -587,17 +543,15 @@ export function createInitialMatchState(
     nextIdCounter: 100,
     lastEventMessage:
       mode === 'live'
-        ? `نبرد لایو با ${enemyCount} قلعه دشمن آغاز شد! فرصت آماده‌سازی: ${BREATHING_PHASE_SECONDS} ثانیه (هر کوین = $0.50).`
-        : `فرصت تنفس و آماده‌سازی (${BREATHING_PHASE_SECONDS} ثانیه) پیش از هجوم ${enemyCount} قلعه دشمن!`,
+        ? `نبرد لایو (${terrain.palette.labelFa}) با ${enemyCount} قلعه دشمن آغاز شد! فرصت آماده‌سازی: ${BREATHING_PHASE_SECONDS} ثانیه.`
+        : `اقلیم ${terrain.palette.labelFa} · فرصت تنفس (${BREATHING_PHASE_SECONDS} ثانیه) پیش از هجوم ${enemyCount} قلعه دشمن!`,
     lastEventCounter: 0,
   };
 
-  const playerPlacement = computeBasePlacement('player', enemyCount, worldWidth, worldHeight);
-  const playerBarracks = spawnBaseForFaction(state, 'player', playerPlacement);
+  const playerBarracks = spawnBaseForFaction(state, 'player', factionLayouts.player);
 
   for (const enemy of activeEnemyFactions) {
-    const placement = computeBasePlacement(enemy, enemyCount, worldWidth, worldHeight);
-    spawnBaseForFaction(state, enemy, placement);
+    spawnBaseForFaction(state, enemy, factionLayouts[enemy]);
   }
 
   state.factionPopCap.player = computePopCap(state.buildings, 'player');
@@ -605,7 +559,11 @@ export function createInitialMatchState(
     state.factionPopCap[ef] = computePopCap(state.buildings, ef);
   }
 
-  state.stats.enemyCastles = buildEnemyCastleStatuses(state.buildings, activeEnemyFactions);
+  state.stats.enemyCastles = buildEnemyCastleStatuses(
+    state.buildings,
+    activeEnemyFactions,
+    factionCrests
+  );
   state.stats.enemyCastlesAlive = state.stats.enemyCastles.filter((c) => c.hp > 0).length;
   state.selectedBuildingId = playerBarracks.id;
   return state;
@@ -619,25 +577,22 @@ export function isValidBuildLocation(
   y: number
 ): boolean {
   const bp = BUILDING_BLUEPRINTS[kind];
-  const margin = 64;
+  const margin = 72;
   if (x < margin || x > state.worldWidth - margin || y < margin || y > state.worldHeight - margin) {
     return false;
   }
 
+  const layout = getFactionLayout(state, faction);
+  const bounds = layout.zoneBounds;
+
   if (faction === 'player') {
-    const inHomeTerritory = x <= state.worldWidth * 0.46 && y >= state.worldHeight * 0.44;
+    const inHomeTerritory =
+      x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
     const nearFriendly = state.buildings.some(
-      (b) => b.faction === 'player' && b.hp > 0 && Math.hypot(b.x - x, b.y - y) <= 440
+      (b) => b.faction === 'player' && b.hp > 0 && Math.hypot(b.x - x, b.y - y) <= 490
     );
     if (!inHomeTerritory && !nearFriendly) return false;
   } else {
-    const placement = computeBasePlacement(
-      faction,
-      state.activeEnemyFactions.length,
-      state.worldWidth,
-      state.worldHeight
-    );
-    const bounds = placement.zoneBounds;
     if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) {
       return false;
     }
@@ -670,6 +625,15 @@ export function placeBuilding(
     return { ok: false, reason: 'این موقعیت خارج از قلمرو یا کنار ساختمان دیگر است.' };
   }
   state.factionResources[faction] = deductBuildingCost(resources, kind);
+
+  // Clear trees directly under the new building footprint so construction stays smooth
+  const bp = BUILDING_BLUEPRINTS[kind];
+  if (state.trees?.length) {
+    state.trees = state.trees.filter(
+      (t) => Math.hypot(t.x - x, t.y - y) > Math.max(bp.width, bp.height) * 0.58
+    );
+  }
+
   if (faction === 'player') {
     state.stats.buildingsConstructed += 1;
     state.lastEventMessage = `${BUILDING_BLUEPRINTS[kind].labelFa} ساخته شد.`;
@@ -677,13 +641,8 @@ export function placeBuilding(
     state.activeBuildMode = null;
   }
 
-  const placement = computeBasePlacement(
-    faction,
-    state.activeEnemyFactions.length,
-    state.worldWidth,
-    state.worldHeight
-  );
-  const building = createBuilding(state, kind, faction, x, y, 0.25, placement);
+  const layout = getFactionLayout(state, faction);
+  const building = createBuilding(state, kind, faction, x, y, 0.28, layout);
   state.buildings.push(building);
   return { ok: true, building };
 }
@@ -767,9 +726,9 @@ export function issueMoveArcCommand(
   const dx = destX - avgX;
   const dy = destY - avgY;
   const facingAngle =
-    Math.hypot(dx, dy) > 12 ? Math.atan2(dy, dx) : FACTION_META[faction].frontAngle;
+    Math.hypot(dx, dy) > 12 ? Math.atan2(dy, dx) : getFactionLayout(state, faction).frontAngle;
 
-  const arcRadius = Math.max(70, Math.min(185, 55 + movingUnits.length * 14));
+  const arcRadius = Math.max(70, Math.min(200, 55 + movingUnits.length * 14));
   const arcId = nextId(state, 'arc');
   const cohesionPct = Math.round(state.factionRationEfficiency[faction] * 100);
 
@@ -812,23 +771,24 @@ export function deployCoinSupplyDrop(
   state.stats.coinsSpent += coinCost;
   const pRes = state.factionResources.player;
   if (packId === 'rations') {
-    pRes.water += 140;
-    pRes.wheat += 140;
-    state.lastEventMessage = 'تدارکات اضطراری آب و گندم (+۱۴۰) به انبار رسید.';
+    pRes.water += 160;
+    pRes.wheat += 160;
+    state.lastEventMessage = 'تدارکات اضطراری آب و گندم (+۱۶۰) به انبار رسید.';
   } else if (packId === 'materials') {
-    pRes.wood += 120;
-    pRes.stone += 120;
-    state.lastEventMessage = 'محموله چوب و سنگ (+۱۲۰) تخلیه شد.';
+    pRes.wood += 140;
+    pRes.stone += 140;
+    state.lastEventMessage = 'محموله چوب و سنگ (+۱۴۰) تخلیه شد.';
   } else {
     const pBarracks =
       state.buildings.find((b) => b.faction === 'player' && b.kind === 'barracks' && b.hp > 0) ||
       state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle' && b.hp > 0);
-    const sx = (pBarracks?.x ?? 490) + 110;
-    const sy = (pBarracks?.y ?? state.worldHeight - 360) - 60;
+    const layout = getFactionLayout(state, 'player');
+    const sx = Math.max(120, Math.min(state.worldWidth - 120, (pBarracks?.x ?? layout.castleX) + layout.dirX * 115));
+    const sy = Math.max(120, Math.min(state.worldHeight - 120, (pBarracks?.y ?? layout.castleY) + layout.dirY * 65));
     state.units.push(
-      createUnit(state, 'tank', 'player', sx, sy, 'spearhead'),
-      createUnit(state, 'rifle_elite', 'player', sx + 30, sy - 42, 'skirmisher'),
-      createUnit(state, 'rifle_elite', 'player', sx + 30, sy + 42, 'skirmisher')
+      createUnit(state, 'tank', 'player', sx, sy, 'spearhead', layout.frontAngle),
+      createUnit(state, 'rifle_elite', 'player', sx + 30, sy - 42, 'skirmisher', layout.frontAngle),
+      createUnit(state, 'rifle_elite', 'player', sx + 30, sy + 42, 'skirmisher', layout.frontAngle)
     );
     state.lastEventMessage = 'اسکادران ویژه تانک و گارد آبی به خط مقدم پیوست!';
   }
@@ -838,14 +798,15 @@ export function deployCoinSupplyDrop(
 function updateResourceEconomy(state: RtsMatchState, dt: number): void {
   const activeFactions: Faction[] = ['player', ...state.activeEnemyFactions];
   const { tensionPhase } = computeTensionPhase(state.stats.elapsedSeconds);
+  const diffScale = state.difficulty === 'brutal' ? 1.25 : state.difficulty === 'hard' ? 1.05 : 0.85;
   const aiIncomeBoost =
-    tensionPhase === 'breathing'
+    (tensionPhase === 'breathing'
       ? 1.05
       : tensionPhase === 'skirmish'
         ? 1.2
         : tensionPhase === 'intense'
           ? 1.4
-          : 1.65;
+          : 1.65) * diffScale;
 
   for (const faction of activeFactions) {
     const res = state.factionResources[faction];
@@ -861,16 +822,19 @@ function updateResourceEconomy(state: RtsMatchState, dt: number): void {
 
     for (const b of fBuildings) {
       const bp = BUILDING_BLUEPRINTS[b.kind];
-      let mult = faction === 'player' ? 1 : aiIncomeBoost;
+      let mult = faction === 'player' ? 1.05 : aiIncomeBoost;
       if (b.kind === 'farm' || b.kind === 'quarry') {
         const nearNode = state.resourceNodes.some(
           (n) =>
             n.remaining > 0 &&
-            Math.hypot(n.x - b.x, n.y - b.y) < 195 &&
+            Math.hypot(n.x - b.x, n.y - b.y) < 220 &&
             ((b.kind === 'farm' && (n.kind === 'water' || n.kind === 'wheat')) ||
               (b.kind === 'quarry' && (n.kind === 'wood' || n.kind === 'stone')))
         );
-        if (nearNode) mult *= 1.65;
+        const nearTree =
+          b.kind === 'quarry' &&
+          state.trees?.some((t) => Math.hypot(t.x - b.x, t.y - b.y) < 180);
+        if (nearNode || nearTree) mult *= 1.65;
       }
       dWater += bp.waterPerSec * mult;
       dWheat += bp.wheatPerSec * mult;
@@ -880,18 +844,28 @@ function updateResourceEconomy(state: RtsMatchState, dt: number): void {
 
     for (const u of state.units) {
       if (u.faction !== faction || u.isDead) continue;
+      let harvested = false;
       for (const n of state.resourceNodes) {
         if (n.remaining <= 0) continue;
-        if (Math.hypot(u.x - n.x, u.y - n.y) < n.radius + 75) {
-          const harvest = 0.9 * dt;
+        if (Math.hypot(u.x - n.x, u.y - n.y) < n.radius + 80) {
+          const harvest = 1.15 * dt;
           n.remaining = Math.max(0, n.remaining - harvest);
           res[n.kind] += harvest;
+          harvested = true;
           break;
+        }
+      }
+      if (!harvested && state.trees?.length) {
+        for (const t of state.trees) {
+          if (Math.hypot(u.x - t.x, u.y - t.y) < t.radius + 55) {
+            res.wood += 0.45 * dt;
+            break;
+          }
         }
       }
     }
 
-    const foodUpkeep = fUnits * 0.22;
+    const foodUpkeep = fUnits * 0.2;
     res.water = Math.max(0, res.water + (dWater - foodUpkeep) * dt);
     res.wheat = Math.max(0, res.wheat + (dWheat - foodUpkeep) * dt);
     res.wood += dWood * dt;
@@ -913,9 +887,10 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
 
   const elapsed = state.stats.elapsedSeconds;
   const { tensionPhase } = computeTensionPhase(elapsed);
+  const diffTimerMult = state.difficulty === 'brutal' ? 0.78 : state.difficulty === 'hard' ? 1.0 : 1.28;
 
   // Breathing phase gives player 42s calm build-up while AI fortifies; then tension escalates rapidly
-  state.aiTickTimers[faction] =
+  const baseTimer =
     tensionPhase === 'breathing'
       ? 3.8
       : tensionPhase === 'skirmish'
@@ -923,14 +898,10 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
         : tensionPhase === 'intense'
           ? 2.3
           : 1.75;
+  state.aiTickTimers[faction] = baseTimer * diffTimerMult;
 
   const res = state.factionResources[faction];
-  const placement = computeBasePlacement(
-    faction,
-    state.activeEnemyFactions.length,
-    state.worldWidth,
-    state.worldHeight
-  );
+  const placement = getFactionLayout(state, faction);
   const bounds = placement.zoneBounds;
   const aiBuildings = state.buildings.filter((b) => b.faction === faction && b.hp > 0);
   const aiFarms = aiBuildings.filter((b) => b.kind === 'farm').length;
@@ -943,42 +914,40 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
     y: Math.max(bounds.minY + 35, Math.min(bounds.maxY - 35, y)),
   });
 
-  // Hard AI prioritizes economy + double barracks + apartments
   if (aiFarms < 2 && canAffordBuilding(res, 'farm')) {
     const pos = clampInZone(
-      castle.x + placement.dirX * (85 + aiFarms * 115),
-      castle.y + placement.dirY * (235 + aiFarms * 35)
+      castle.x + placement.dirX * (90 + aiFarms * 120),
+      castle.y + placement.dirY * (240 + aiFarms * 40)
     );
     placeBuilding(state, 'farm', faction, pos.x, pos.y);
   } else if (aiQuarries < 2 && canAffordBuilding(res, 'quarry')) {
     const pos = clampInZone(
-      castle.x + placement.dirX * (290 + aiQuarries * 100),
-      castle.y - placement.dirY * 60
+      castle.x + placement.dirX * (300 + aiQuarries * 105),
+      castle.y - placement.dirY * 65
     );
     placeBuilding(state, 'quarry', faction, pos.x, pos.y);
   } else if (aiBarracks < 2 && canAffordBuilding(res, 'barracks')) {
     const pos = clampInZone(
-      castle.x + placement.dirX * (235 + aiBarracks * 135),
-      castle.y + placement.dirY * (120 - aiBarracks * 110)
+      castle.x + placement.dirX * (245 + aiBarracks * 145),
+      castle.y + placement.dirY * (130 - aiBarracks * 115)
     );
     placeBuilding(state, 'barracks', faction, pos.x, pos.y);
   } else if (aiHouses < 4 && canAffordBuilding(res, 'apartment')) {
     const pos = clampInZone(
-      castle.x + placement.dirX * (120 + (aiHouses % 2) * 115),
-      castle.y + placement.dirY * (55 + aiHouses * 75)
+      castle.x + placement.dirX * (125 + (aiHouses % 2) * 120),
+      castle.y + placement.dirY * (60 + aiHouses * 75)
     );
     placeBuilding(state, 'apartment', faction, pos.x, pos.y);
   } else if (aiHouses < 3 && canAffordBuilding(res, 'house')) {
     const pos = clampInZone(
-      castle.x + placement.dirX * (135 + (aiHouses % 2) * 105),
-      castle.y + placement.dirY * (65 + aiHouses * 80)
+      castle.x + placement.dirX * (140 + (aiHouses % 2) * 110),
+      castle.y + placement.dirY * (70 + aiHouses * 85)
     );
     placeBuilding(state, 'house', faction, pos.x, pos.y);
   }
 
-  // Aggressive mixed army training (tanks + vanguard elites + diamond + scouts)
   const aiUnits = state.units.filter((u) => u.faction === faction && !u.isDead);
-  const trainBurst = tensionPhase === 'total_war' ? 2 : 1;
+  const trainBurst = tensionPhase === 'total_war' || state.difficulty === 'brutal' ? 2 : 1;
   if (aiUnits.length < state.factionPopCap[faction]) {
     if (
       elapsed > 16 &&
@@ -997,12 +966,18 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
     }
   }
 
-  // During breathing phase, AI ONLY fortifies around its own base — NO player rushes yet!
   if (tensionPhase === 'breathing') {
     return;
   }
 
-  const minWaveUnits = tensionPhase === 'skirmish' ? 3 : tensionPhase === 'intense' ? 4 : 3;
+  const minWaveUnits =
+    state.difficulty === 'normal'
+      ? 5
+      : tensionPhase === 'skirmish'
+        ? 3
+        : tensionPhase === 'intense'
+          ? 4
+          : 3;
   const idleOrReady = aiUnits.filter((u) => !u.hasMoveOrder);
   if (idleOrReady.length >= minWaveUnits) {
     state.aiWaveCounts[faction] += 1;
@@ -1018,7 +993,6 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
       (a, b) => Math.hypot(a.x - castle.x, a.y - castle.y) - Math.hypot(b.x - castle.x, b.y - castle.y)
     );
 
-    // Hard mode biases strongly toward attacking the player once tension spikes
     const primaryTarget =
       playerCastle && (tensionPhase === 'intense' || tensionPhase === 'total_war' || wave % 2 === 1)
         ? playerCastle
@@ -1039,12 +1013,12 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
     if (skirmishers.length > 0) {
       const destX =
         tensionPhase === 'skirmish'
-          ? (castle.x + primaryTarget.x) * 0.52 + (wave % 2 === 0 ? 110 : -110)
-          : primaryTarget.x + 160;
+          ? (castle.x + primaryTarget.x) * 0.52 + (wave % 2 === 0 ? 130 : -130)
+          : primaryTarget.x + placement.dirX * 160;
       const destY =
         tensionPhase === 'skirmish'
-          ? (castle.y + primaryTarget.y) * 0.52 + (wave % 3 === 0 ? -90 : 90)
-          : primaryTarget.y - 120;
+          ? (castle.y + primaryTarget.y) * 0.52 + (wave % 3 === 0 ? -110 : 110)
+          : primaryTarget.y + placement.dirY * 120;
       issueMoveArcCommand(
         state,
         skirmishers.map((u) => u.id),
@@ -1121,7 +1095,7 @@ export function stepSimulation(
   // 1. Progress construction
   for (const b of state.buildings) {
     if (b.buildProgress < 1 && b.hp > 0) {
-      b.buildProgress = Math.min(1, b.buildProgress + dt * 0.45);
+      b.buildProgress = Math.min(1, b.buildProgress + dt * 0.58);
       if (b.buildProgress >= 1) {
         events.push({ type: 'build', x: b.x, y: b.y });
       }
@@ -1131,9 +1105,10 @@ export function stepSimulation(
   // 2. Economy & Rations
   updateResourceEconomy(state, dt);
 
-  // 3. Barracks Training Queue (AI gets escalating training rate in Intense & Total War phases)
+  // 3. Barracks Training Queue
+  const diffTrainMult = state.difficulty === 'brutal' ? 1.25 : state.difficulty === 'hard' ? 1.05 : 0.85;
   const aiTrainMult =
-    tensionPhase === 'intense' ? 1.25 : tensionPhase === 'total_war' ? 1.48 : 1.0;
+    (tensionPhase === 'intense' ? 1.25 : tensionPhase === 'total_war' ? 1.48 : 1.0) * diffTrainMult;
 
   const completedQueueIds = new Set<string>();
   const activePerBarracks = new Set<string>();
@@ -1150,12 +1125,7 @@ export function stepSimulation(
     order.remainingTime -= dt * rate;
     if (order.remainingTime <= 0) {
       completedQueueIds.add(order.id);
-      const placement = computeBasePlacement(
-        order.faction,
-        state.activeEnemyFactions.length,
-        state.worldWidth,
-        state.worldHeight
-      );
+      const placement = getFactionLayout(state, order.faction);
       const jitterY = (Math.random() - 0.5) * 90;
       const role: UnitRole =
         order.unitKind === 'tank'
@@ -1167,7 +1137,7 @@ export function stepSimulation(
         state,
         order.unitKind,
         order.faction,
-        Math.max(40, Math.min(state.worldWidth - 40, barracks.x + placement.dirX * 72)),
+        Math.max(40, Math.min(state.worldWidth - 40, barracks.x + placement.dirX * 82)),
         Math.max(40, Math.min(state.worldHeight - 40, barracks.y + jitterY)),
         role,
         placement.frontAngle
@@ -1199,7 +1169,9 @@ export function stepSimulation(
   state.tacticalArcs = state.tacticalArcs.filter((a) => a.ttl > 0);
 
   // 6. Unit Movement, Target Acquisition, Windup & Firing
-  const aiDamageMult = tensionPhase === 'total_war' ? 1.18 : tensionPhase === 'intense' ? 1.08 : 1.0;
+  const diffDmgMult = state.difficulty === 'brutal' ? 1.15 : state.difficulty === 'hard' ? 1.0 : 0.85;
+  const aiDamageMult =
+    (tensionPhase === 'total_war' ? 1.18 : tensionPhase === 'intense' ? 1.08 : 1.0) * diffDmgMult;
 
   for (const u of state.units) {
     if (u.isDead) {
@@ -1217,7 +1189,7 @@ export function stepSimulation(
     let bestTarget: { id: string; x: number; y: number; radius: number; isBuilding: boolean } | null =
       null;
     let bestDist = Infinity;
-    const aggroRadius = u.range + 175;
+    const aggroRadius = u.range + 190;
 
     for (const other of state.units) {
       if (other.faction === u.faction || other.isDead) continue;
@@ -1423,7 +1395,11 @@ export function stepSimulation(
   // 8. Check Win / Loss Conditions across all Active Enemy Castles
   const playerCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle');
   state.stats.playerCastleHp = Math.max(0, Math.round(playerCastle?.hp ?? 0));
-  state.stats.enemyCastles = buildEnemyCastleStatuses(state.buildings, state.activeEnemyFactions);
+  state.stats.enemyCastles = buildEnemyCastleStatuses(
+    state.buildings,
+    state.activeEnemyFactions,
+    state.factionCrests
+  );
   state.stats.enemyCastlesAlive = state.stats.enemyCastles.filter((c) => c.hp > 0).length;
 
   if (state.stats.enemyCastlesAlive === 0) {
@@ -1440,8 +1416,8 @@ export function stepSimulation(
     state.outcome = 'defeat';
     events.push({
       type: 'defeat',
-      x: playerCastle?.x ?? 280,
-      y: playerCastle?.y ?? state.worldHeight - 300,
+      x: playerCastle?.x ?? state.factionLayouts.player.castleX,
+      y: playerCastle?.y ?? state.factionLayouts.player.castleY,
     });
   }
 

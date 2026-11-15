@@ -4,17 +4,20 @@ import {
   Clock,
   Coins,
   Copy,
+  Flag,
   Flame,
   Shield,
   Smartphone,
   Swords,
+  Trees,
   TrendingDown,
   User,
   Wallet,
 } from 'lucide-react';
+import { CREST_OPTIONS, getCrestOption } from '../game/crests';
 import { BASE_COIN_PRICE_USD, calculateUsdCost } from '../game/economy';
 import { MAX_ENEMIES, clampEnemyCount } from '../game/rtsEngine';
-import { CoinMarketState, WalletProfile } from '../game/types';
+import { CoinMarketState, CrestId, DifficultyLevel, WalletProfile } from '../game/types';
 import { PolygonConfigInfo } from '../utils/polygon';
 import { sanitizeUsername } from '../utils/security';
 import { shortenAddress } from '../utils/wallet';
@@ -24,6 +27,10 @@ interface TitleScreenProps {
   wallet: WalletProfile | null;
   market: CoinMarketState;
   polygonConfig: PolygonConfigInfo;
+  selectedCrest: CrestId;
+  difficulty: DifficultyLevel;
+  onSelectCrest: (crest: CrestId) => void;
+  onSelectDifficulty: (diff: DifficultyLevel) => void;
   onConnectWallet: (
     username: string,
     providerChoice: 'metamask' | 'trustwallet',
@@ -41,6 +48,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   wallet,
   market,
   polygonConfig,
+  selectedCrest,
+  difficulty,
+  onSelectCrest,
+  onSelectDifficulty,
   onConnectWallet,
   onDisconnectWallet,
   onPayPolygonWithExtension,
@@ -214,6 +225,92 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <PWAInstallButton />
           </div>
         </div>
+
+        {/* Commander Flag Crest Picker (13 Crests) + Difficulty & Dynamic World Strip */}
+        <section
+          aria-label="انتخاب پرچم فرماندهی و درجه سختی"
+          data-testid="crest-and-difficulty-bar"
+          className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-4 py-3 border-2 border-[#24221C] bg-[#F9F7F2] shadow-[4px_4px_0px_#24221C]"
+          style={{ borderRadius: '8px' }}
+        >
+          <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#24221C]">
+              <span className="flex items-center gap-1.5">
+                <Flag className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                <span>انتخاب پرچم قلعه و پادگان:</span>
+                <span className="text-[#1D4ED8]">{getCrestOption(selectedCrest).labelFa}</span>
+              </span>
+              <span className="hidden sm:flex items-center gap-1 text-[11px] font-medium text-[#15803D]">
+                <Trees className="w-3.5 h-3.5 shrink-0" />
+                <span>زمین، درختان و منابع هر نبرد تغییر می‌کند</span>
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto py-1">
+              {CREST_OPTIONS.map((crest) => {
+                const isSelected = selectedCrest === crest.id;
+                return (
+                  <button
+                    key={crest.id}
+                    type="button"
+                    data-testid={`crest-option-${crest.id}`}
+                    aria-label={`انتخاب پرچم ${crest.labelFa}`}
+                    aria-pressed={isSelected}
+                    title={crest.labelFa}
+                    onClick={() => onSelectCrest(crest.id)}
+                    className={`relative shrink-0 w-10 h-10 sm:w-11 sm:h-11 p-0.5 bg-white border-2 transition-transform cursor-pointer ${
+                      isSelected
+                        ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8] scale-105'
+                        : 'border-[#24221C]/40 hover:border-[#24221C]'
+                    }`}
+                    style={{ borderRadius: '6px' }}
+                  >
+                    <img
+                      src={crest.src}
+                      alt={crest.labelFa}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                      style={{ borderRadius: '4px' }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1 shrink-0 md:border-r md:border-[#24221C]/15 md:pr-3">
+            <span className="text-xs font-bold text-[#24221C] flex items-center gap-1.5">
+              <Flame className="w-3.5 h-3.5 text-[#B91C1C]" />
+              <span>سختی نبرد و نقشه وسیع:</span>
+            </span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'normal', label: 'متعادل' },
+                  { id: 'hard', label: 'سخت' },
+                  { id: 'brutal', label: 'بسیار سخت' },
+                ] as const
+              ).map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  data-testid={`difficulty-btn-${d.id}`}
+                  aria-pressed={difficulty === d.id}
+                  onClick={() => onSelectDifficulty(d.id)}
+                  className={`px-2.5 py-1.5 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                    difficulty === d.id
+                      ? d.id === 'brutal'
+                        ? 'bg-[#B91C1C] text-white border-[#24221C]'
+                        : 'bg-[#24221C] text-white border-[#24221C]'
+                      : 'bg-white hover:bg-[#EDE7DA] text-[#24221C] border-[#24221C]/40'
+                  }`}
+                  style={{ borderRadius: '5px' }}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
 
         {/* Two Distinct Entry Menus: Demo Mode (Custom 1-12 Enemies, No Wallet) vs Live Polygon Mode (Random 3-12 Enemies) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">

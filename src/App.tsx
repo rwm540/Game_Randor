@@ -9,6 +9,7 @@ import { GameOverModal, PauseModal, WalletModal } from './components/Modals';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { TitleScreen } from './components/TitleScreen';
 import { gameAudio } from './game/audio';
+import { DEFAULT_CREST_ID, isValidCrestId } from './game/crests';
 import { COIN_SUPPLY_PACKS } from './game/economy';
 import {
   WORLD_HEIGHT,
@@ -16,13 +17,17 @@ import {
   clampEnemyCount,
   createInitialMatchState,
   deployCoinSupplyDrop,
+  getFactionLayout,
   queueUnitTraining,
   rollRandomLiveEnemyCount,
 } from './game/rtsEngine';
-import { SpriteAtlas, loadSpriteAtlas } from './game/sprites';
+import { CrestAtlas, SpriteAtlas, loadCrestAtlas, loadSpriteAtlas } from './game/sprites';
+import { generateRandomMapSeed } from './game/terrain';
 import {
   BuildingKind,
   CoinMarketState,
+  CrestId,
+  DifficultyLevel,
   GameMode,
   GamePhase,
   RtsMatchState,
@@ -42,6 +47,7 @@ import {
   purchaseWalletCoins,
   spendCoinsForSupply,
   syncPlayerResourcesToServer,
+  updateWalletCrest,
   verifyPolygonLiveEntryTx,
 } from './utils/wallet';
 
@@ -54,8 +60,14 @@ export default function App() {
   const initialAutostart = hasAutostartParam();
   const initialPhase: GamePhase = initialAutostart ? 'playing' : 'title';
 
-  const matchRef = useRef<RtsMatchState>(createInitialMatchState(initialPhase, 'demo', 'فرمانده', 3));
+  const matchRef = useRef<RtsMatchState>(
+    createInitialMatchState(initialPhase, 'demo', 'فرمانده', 3, {
+      crestId: DEFAULT_CREST_ID,
+      difficulty: 'hard',
+    })
+  );
   const spritesRef = useRef<SpriteAtlas>({});
+  const crestsRef = useRef<CrestAtlas>({});
   const cameraRef = useRef<{ x: number; y: number; zoom: number }>({
     x: WORLD_WIDTH * 0.5,
     y: WORLD_HEIGHT * 0.5,
@@ -65,6 +77,8 @@ export default function App() {
   const [gameMode, setGameMode] = useState<GameMode>('demo');
   const [demoName, setDemoName] = useState<string>('فرمانده دمو');
   const [demoEnemyCount, setDemoEnemyCount] = useState<number>(3);
+  const [selectedCrest, setSelectedCrest] = useState<CrestId>(DEFAULT_CREST_ID);
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('hard');
   const [touchTool, setTouchTool] = useState<'command' | 'pan'>('command');
   const [phase, setPhase] = useState<GamePhase>(initialPhase);
   const [hud, setHud] = useState<HudSnapshot>(() => buildHudSnapshot(matchRef.current));
@@ -90,6 +104,9 @@ export default function App() {
     fetchAuthenticatedWalletSession().then((session) => {
       if (!active || !session) return;
       setWallet(session.profile);
+      if (session.profile.selectedCrest && isValidCrestId(session.profile.selectedCrest)) {
+        setSelectedCrest(session.profile.selectedCrest);
+      }
       if (session.resources) {
         matchRef.current.factionResources.player = {
           water: session.resources.water,
@@ -111,10 +128,11 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    loadSpriteAtlas().then((loaded) => {
+    Promise.all([loadSpriteAtlas(), loadCrestAtlas()]).then(([loadedSprites, loadedCrests]) => {
       if (!active) return;
-      spritesRef.current = loaded;
-      setSprites(loaded);
+      spritesRef.current = loadedSprites;
+      crestsRef.current = loadedCrests;
+      setSprites(loadedSprites);
     });
     return () => {
       active = false;
@@ -141,6 +159,18 @@ export default function App() {
     setHud(buildHudSnapshot(matchRef.current));
   }, []);
 
+  const handleSelectCrest = useCallback(
+    (crestId: CrestId) => {
+      setSelectedCrest(crestId);
+      if (wallet) {
+        void updateWalletCrest(crestId).then((updated) => {
+          if (updated) setWallet(updated);
+        });
+      }
+    },
+    [wallet]
+  );
+
   const startWithMode = useCallback(
     (mode: GameMode, overrideDemoName?: string, overrideEnemyCount?: number) => {
       const activeEl = document.activeElement as HTMLElement | null;
@@ -151,17 +181,23 @@ export default function App() {
           ? rollRandomLiveEnemyCount()
           : clampEnemyCount(overrideEnemyCount ?? demoEnemyCount, 1, 12);
       setGameMode(mode);
-      const nextState = createInitialMatchState('playing', mode, playerLabel, enemies);
+      const freshSeed = generateRandomMapSeed();
+      const nextState = createInitialMatchState('playing', mode, playerLabel, enemies, {
+        crestId: selectedCrest,
+        mapSeed: freshSeed,
+        difficulty,
+      });
       matchRef.current = nextState;
+      const pLayout = getFactionLayout(nextState, 'player');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
-      cameraRef.current.zoom = isNarrow ? 0.52 : 0.72;
-      cameraRef.current.x = 640;
-      cameraRef.current.y = nextState.worldHeight - 480;
+      cameraRef.current.zoom = isNarrow ? 0.48 : 0.66;
+      cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
+      cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
       document.body.dataset.state = 'playing';
       setPhase('playing');
       syncHudNow();
     },
-    [demoName, demoEnemyCount, syncHudNow]
+    [demoName, demoEnemyCount, selectedCrest, difficulty, syncHudNow]
   );
 
   const handleStartDemo = useCallback(
@@ -199,13 +235,17 @@ export default function App() {
   }, [syncHudNow]);
 
   const handleBackToTitle = useCallback(() => {
-    matchRef.current = createInitialMatchState('title', gameMode, demoName, demoEnemyCount);
+    matchRef.current = createInitialMatchState('title', gameMode, demoName, demoEnemyCount, {
+      crestId: selectedCrest,
+      mapSeed: generateRandomMapSeed(),
+      difficulty,
+    });
     cameraRef.current.zoom = -1;
     document.body.dataset.state = 'title';
     setPhase('title');
     setWalletModalOpen(false);
     syncHudNow();
-  }, [gameMode, demoName, demoEnemyCount, syncHudNow]);
+  }, [gameMode, demoName, demoEnemyCount, selectedCrest, difficulty, syncHudNow]);
 
   const handleToggleMute = useCallback(() => {
     const nextMuted = gameAudio.toggleMute();
@@ -213,14 +253,15 @@ export default function App() {
   }, []);
 
   const handleZoomDelta = useCallback((delta: number) => {
-    cameraRef.current.zoom = Math.max(0.28, Math.min(1.55, cameraRef.current.zoom + delta));
+    cameraRef.current.zoom = Math.max(0.18, Math.min(1.65, cameraRef.current.zoom + delta));
   }, []);
 
   const handleCenterCamera = useCallback(() => {
     const s = matchRef.current;
+    const pLayout = getFactionLayout(s, 'player');
     const castle = s.buildings.find((b) => b.faction === 'player' && b.kind === 'castle');
-    cameraRef.current.x = (castle?.x ?? 280) + 260;
-    cameraRef.current.y = (castle?.y ?? s.worldHeight - 300) - 140;
+    cameraRef.current.x = (castle?.x ?? pLayout.castleX) + pLayout.dirX * 260;
+    cameraRef.current.y = (castle?.y ?? pLayout.castleY) + pLayout.dirY * 140;
   }, []);
 
   const flushLiveEarnings = useCallback(async () => {
@@ -255,6 +296,9 @@ export default function App() {
         enemyUnitsDefeated: s.stats.enemyUnitsDefeated,
         buildingsConstructed: s.stats.buildingsConstructed,
         outcome: s.outcome,
+        mapSeed: s.terrainSeed,
+        difficulty: s.difficulty,
+        enemyCount: s.stats.enemyCount,
       });
       return;
     }
@@ -277,6 +321,9 @@ export default function App() {
         enemyUnitsDefeated: s.stats.enemyUnitsDefeated,
         buildingsConstructed: s.stats.buildingsConstructed,
         outcome: s.outcome,
+        mapSeed: s.terrainSeed,
+        difficulty: s.difficulty,
+        enemyCount: s.stats.enemyCount,
       });
     }, 6000);
 
@@ -292,7 +339,12 @@ export default function App() {
       providerChoice: 'metamask' | 'trustwallet' = 'metamask',
       manualAddress?: string
     ) => {
-      const connected = await connectAndRegisterWallet(username, providerChoice, manualAddress);
+      const connected = await connectAndRegisterWallet(
+        username,
+        providerChoice,
+        manualAddress,
+        selectedCrest
+      );
       setWallet(connected.profile);
       if (connected.resources && matchRef.current.phase === 'title') {
         matchRef.current.factionResources.player = {
@@ -305,7 +357,7 @@ export default function App() {
       }
       gameAudio.playCoin();
     },
-    [syncHudNow]
+    [selectedCrest, syncHudNow]
   );
 
   const handleDisconnectWallet = useCallback(async () => {
@@ -407,6 +459,7 @@ export default function App() {
       <BattlefieldCanvas
         matchRef={matchRef}
         spritesRef={spritesRef}
+        crestsRef={crestsRef}
         touchTool={touchTool}
         onHudSync={setHud}
         onPhaseChange={setPhase}
@@ -421,6 +474,10 @@ export default function App() {
           wallet={wallet}
           market={market}
           polygonConfig={polygonConfig}
+          selectedCrest={selectedCrest}
+          difficulty={difficulty}
+          onSelectCrest={handleSelectCrest}
+          onSelectDifficulty={setDifficulty}
           onConnectWallet={handleConnectWallet}
           onDisconnectWallet={handleDisconnectWallet}
           onPayPolygonWithExtension={handlePayPolygonWithExtension}

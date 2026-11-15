@@ -14,13 +14,16 @@ import {
   Shield,
   Sprout,
   Swords,
+  Trees,
   Users,
   Volume2,
   VolumeX,
   Wallet,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { getCrestOption } from '../game/crests';
 import {
   BUILDING_BLUEPRINTS,
   COIN_SUPPLY_PACKS,
@@ -62,14 +65,26 @@ const UNIT_OPTIONS: UnitKind[] = [
   'tank',
 ];
 
-function renderBuildingIcon(kind: BuildingKind, className = 'w-4 h-4 shrink-0') {
+function renderBuildingIcon(kind: BuildingKind, sprites: SpriteAtlas, className = 'w-4 h-4 shrink-0') {
   switch (kind) {
     case 'house':
       return <Home className={className} />;
     case 'apartment':
       return <Building2 className={className} />;
-    case 'barracks':
+    case 'barracks': {
+      const thumb = sprites.barracks?.dataUrl;
+      if (thumb) {
+        return (
+          <img
+            src={thumb}
+            alt="پادگان"
+            referrerPolicy="no-referrer"
+            className={`${className} object-contain`}
+          />
+        );
+      }
       return <Shield className={className} />;
+    }
     case 'farm':
       return <Sprout className={className} />;
     case 'quarry':
@@ -230,28 +245,44 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </div>
 
-            {/* Individual enemy mini-bars on large desktop */}
+            {/* Biome + Enemy Crest Mini-bars on large desktop */}
+            <span
+              data-testid="hud-biome-badge"
+              className="hidden sm:flex items-center gap-1 text-[10px] font-bold text-[#14532D] bg-[#DCFCE7] px-1.5 py-0.5 border border-[#15803D]/50 whitespace-nowrap"
+              style={{ borderRadius: '4px' }}
+              title={`اقلیم نقشه: ${hud.biomeLabelFa}`}
+            >
+              <Trees className="w-3 h-3 shrink-0" />
+              <span>{hud.biomeLabelFa}</span>
+            </span>
+
             <div className="hidden lg:flex items-center gap-1.5 border-r border-[#24221C]/20 pr-2">
-              {hud.enemyCastles.slice(0, 6).map((ec) => (
-                <div key={ec.faction} className="flex items-center gap-0.5" title={`قلعه ${ec.labelFa}: ${ec.hp}`}>
-                  <span
-                    className="w-2 h-2 inline-block border border-[#24221C]/40"
-                    style={{ backgroundColor: ec.hp > 0 ? ec.color : '#D6D3D1' }}
-                  />
-                  <div className="w-6 h-1.5 bg-[#E6DFD1] border border-[#24221C]/70 overflow-hidden">
-                    <div
-                      className="h-full"
-                      style={{
-                        backgroundColor: ec.color,
-                        width: `${Math.max(0, (ec.hp / ec.maxHp) * 100)}%`,
-                      }}
+              {hud.enemyCastles.slice(0, 5).map((ec) => {
+                const ecCrest = getCrestOption(ec.crestId);
+                return (
+                  <div key={ec.faction} className="flex items-center gap-1" title={`قلعه ${ec.labelFa}: ${ec.hp}`}>
+                    <img
+                      src={ecCrest.src}
+                      alt={ec.labelFa}
+                      referrerPolicy="no-referrer"
+                      className={`w-3.5 h-3.5 object-cover border border-[#24221C]/50 ${ec.hp <= 0 ? 'opacity-35 grayscale' : ''}`}
+                      style={{ borderRadius: '2px' }}
                     />
+                    <div className="w-5 h-1.5 bg-[#E6DFD1] border border-[#24221C]/70 overflow-hidden">
+                      <div
+                        className="h-full"
+                        style={{
+                          backgroundColor: ec.color,
+                          width: `${Math.max(0, (ec.hp / ec.maxHp) * 100)}%`,
+                        }}
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
-              {hud.enemyCastles.length > 6 && (
+                );
+              })}
+              {hud.enemyCastles.length > 5 && (
                 <span className="text-[10px] font-mono-num text-[#57534E]">
-                  +{hud.enemyCastles.length - 6}
+                  +{hud.enemyCastles.length - 5}
                 </span>
               )}
             </div>
@@ -265,7 +296,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                 className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#F9F7F2]/95 border border-[#24221C] shadow-[2px_2px_0px_#24221C] text-[11px] sm:text-xs font-bold text-[#24221C] whitespace-nowrap"
                 style={{ borderRadius: '6px' }}
               >
-                <Users className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                <img
+                  src={getCrestOption(hud.playerCrestId).src}
+                  alt={getCrestOption(hud.playerCrestId).labelFa}
+                  referrerPolicy="no-referrer"
+                  className="w-4 h-4 object-cover border border-[#24221C]/60"
+                  style={{ borderRadius: '3px' }}
+                />
                 <span>دمو · {hud.demoPlayerName || 'فرمانده'}</span>
               </div>
             ) : (
@@ -293,6 +330,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                   className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#F9F7F2]/95 hover:bg-white border border-[#24221C] shadow-[2px_2px_0px_#24221C] text-[11px] sm:text-xs font-bold text-[#24221C] cursor-pointer whitespace-nowrap"
                   style={{ borderRadius: '6px' }}
                 >
+                  <img
+                    src={getCrestOption(hud.playerCrestId).src}
+                    alt={getCrestOption(hud.playerCrestId).labelFa}
+                    referrerPolicy="no-referrer"
+                    className="w-4 h-4 object-cover border border-[#24221C]/60"
+                    style={{ borderRadius: '3px' }}
+                  />
                   <Wallet className="w-3.5 h-3.5 text-[#7C3AED]" />
                   <span className="font-mono-num" data-testid="hud-coin-balance">
                     {wallet ? `${wallet.coinBalance} کوین` : 'کیف پول'}
@@ -412,11 +456,24 @@ export const GameHud: React.FC<GameHudProps> = ({
       <div className="flex flex-col gap-1 w-full max-w-[1400px] mx-auto">
         {/* Compact Status / Event Banner */}
         <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 text-[10px] sm:text-[11px] font-medium text-[#24221C]">
-          <span className="bg-[#F9F7F2]/95 px-2 py-0.5 border border-[#24221C]/50 truncate max-w-full" style={{ borderRadius: '4px' }}>
-            {hud.activeBuildMode
-              ? `ساخت «${BUILDING_BLUEPRINTS[hud.activeBuildMode].labelFa}»: روی زمین قلمرو خود لمس/کلیک کنید`
-              : hud.eventMessage}
-          </span>
+          <div className="flex items-center gap-1.5 max-w-full">
+            <span className="bg-[#F9F7F2]/95 px-2 py-0.5 border border-[#24221C]/50 truncate max-w-full" style={{ borderRadius: '4px' }}>
+              {hud.activeBuildMode
+                ? `ساخت «${BUILDING_BLUEPRINTS[hud.activeBuildMode].labelFa}»: روی زمین قلمرو خود لمس/کلیک کنید`
+                : hud.eventMessage}
+            </span>
+            {hud.activeBuildMode && (
+              <button
+                type="button"
+                onClick={() => onSelectBuildMode(null)}
+                className="pointer-events-auto px-2 py-0.5 bg-[#FEE2E2] hover:bg-[#FECACA] text-[#991B1B] border border-[#B91C1C] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                style={{ borderRadius: '4px' }}
+              >
+                <X className="w-3 h-3" />
+                <span>لغو ساخت</span>
+              </button>
+            )}
+          </div>
           {hud.selectedUnitCount > 0 && (
             <span className="bg-[#1D4ED8] text-white px-2 py-0.5 font-mono-num whitespace-nowrap" style={{ borderRadius: '4px' }}>
               {hud.selectedUnitCount} نیرو آماده فرمان
@@ -498,7 +555,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       }`}
                       style={{ borderRadius: '6px' }}
                     >
-                      {renderBuildingIcon(kind, 'w-4 h-4')}
+                      {renderBuildingIcon(kind, sprites, 'w-4 h-4')}
                       <span className="text-[10px] font-bold">{shortLabel}</span>
                       <span className="text-[8px] font-mono-num opacity-85">
                         {bp.woodCost}/{bp.stoneCost}
@@ -665,7 +722,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }`}
                   style={{ borderRadius: '5px' }}
                 >
-                  {renderBuildingIcon(kind, 'w-4 h-4 shrink-0')}
+                  {renderBuildingIcon(kind, sprites, 'w-4 h-4 shrink-0')}
                   <div className="flex flex-col">
                     <span className="text-[11px] font-bold whitespace-nowrap">{shortLabel}</span>
                     <span className="text-[9px] font-mono-num opacity-85 whitespace-nowrap">

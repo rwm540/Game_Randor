@@ -1,5 +1,9 @@
+import { CREST_OPTIONS } from './crests';
+import { CrestId } from './types';
+
 export type SpriteKey =
   | 'castle'
+  | 'barracks'
   | 'house'
   | 'apartment_mid'
   | 'apartment_tall'
@@ -12,6 +16,7 @@ export type SpriteKey =
 
 export const SPRITE_PATHS: Record<SpriteKey, string> = {
   castle: '/assets/aistudio/HomeRTS_9093f728.svg',
+  barracks: '/assets/aistudio/damnegsvg_4955f5fd.svg',
   house: '/assets/aistudio/HomeH1_5d615760.svg',
   apartment_mid: '/assets/aistudio/aparteman_08800_b61eb21e.svg',
   apartment_tall: '/assets/aistudio/aparteman_dfa76454.svg',
@@ -31,6 +36,7 @@ export interface CroppedSprite {
 }
 
 export type SpriteAtlas = Partial<Record<SpriteKey, CroppedSprite>>;
+export type CrestAtlas = Partial<Record<CrestId, HTMLImageElement>>;
 
 function cropSvgToCanvas(img: HTMLImageElement): CroppedSprite {
   const sampleW = 420;
@@ -108,6 +114,26 @@ export async function loadSpriteAtlas(): Promise<SpriteAtlas> {
           };
           img.onerror = () => resolve();
           img.src = src;
+        })
+    )
+  );
+  return atlas;
+}
+
+export async function loadCrestAtlas(): Promise<CrestAtlas> {
+  const atlas: CrestAtlas = {};
+  await Promise.all(
+    CREST_OPTIONS.map(
+      (opt) =>
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            atlas[opt.id] = img;
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = opt.src;
         })
     )
   );
