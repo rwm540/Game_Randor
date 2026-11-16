@@ -1,72 +1,83 @@
 import React, { useState } from 'react';
 import { Coins, Play, RotateCcw, Trophy, Wallet, X } from 'lucide-react';
-import { BASE_COIN_PRICE_USD, calculateUsdCost } from '../game/economy';
-import { CoinMarketState, WalletProfile } from '../game/types';
+import {
+  BASE_COIN_PRICE_USD,
+  COIN_ICON_SRC,
+  calculateUsdCost,
+  formatGameDollars,
+} from '../game/economy';
+import { CoinMarketState, LanguageCode, WalletProfile } from '../game/types';
+import { t } from '../i18n/translations';
 import { shortenAddress } from '../utils/wallet';
 import { HudSnapshot } from './BattlefieldCanvas';
 
 interface PauseModalProps {
+  lang: LanguageCode;
   onResume: () => void;
   onRestart: () => void;
   onBackToTitle: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
+  lang,
   onResume,
   onRestart,
   onBackToTitle,
-}) => (
-  <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#24221C]/55 p-4">
-    <div
-      className="w-full max-w-sm p-6 bg-[#F9F7F2] border-2 border-[#24221C] shadow-[6px_6px_0px_#24221C] flex flex-col gap-4"
-      style={{ borderRadius: '8px' }}
-    >
-      <h2 className="text-2xl font-extrabold text-[#24221C] text-center">نبرد متوقف شد</h2>
-      <p className="text-xs text-[#57534E] text-center">
-        فرماندهی متوقف است. می‌توانید بازی را ادامه دهید یا نبرد تازه‌ای آغاز کنید.
-      </p>
-      <div className="flex flex-col gap-2.5">
-        <button
-          type="button"
-          onClick={onResume}
-          className="w-full py-2.5 px-4 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-sm border border-[#24221C] cursor-pointer flex items-center justify-center gap-2"
-          style={{ borderRadius: '6px' }}
-        >
-          <Play className="w-4 h-4" />
-          <span>ادامه نبرد</span>
-        </button>
-        <button
-          type="button"
-          onClick={onRestart}
-          className="w-full py-2.5 px-4 bg-white hover:bg-[#EDE7DA] text-[#24221C] font-bold text-sm border border-[#24221C] cursor-pointer flex items-center justify-center gap-2"
-          style={{ borderRadius: '6px' }}
-        >
-          <RotateCcw className="w-4 h-4" />
-          <span>شروع مجدد نقشه</span>
-        </button>
-        <button
-          type="button"
-          onClick={onBackToTitle}
-          className="w-full py-2 px-4 text-[#57534E] hover:text-[#24221C] text-xs font-semibold cursor-pointer"
-        >
-          بازگشت به منوی اصلی
-        </button>
+}) => {
+  const dict = t(lang);
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#24221C]/55 p-4">
+      <div
+        className="w-full max-w-sm p-6 bg-[#F9F7F2] border-2 border-[#24221C] shadow-[6px_6px_0px_#24221C] flex flex-col gap-4"
+        style={{ borderRadius: '8px' }}
+      >
+        <h2 className="text-2xl font-extrabold text-[#24221C] text-center">{dict.pauseTitle}</h2>
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onResume}
+            className="w-full py-2.5 px-4 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-sm border border-[#24221C] cursor-pointer flex items-center justify-center gap-2"
+            style={{ borderRadius: '6px' }}
+          >
+            <Play className="w-4 h-4" />
+            <span>{dict.resumeBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRestart}
+            className="w-full py-2.5 px-4 bg-white hover:bg-[#EDE7DA] text-[#24221C] font-bold text-sm border border-[#24221C] cursor-pointer flex items-center justify-center gap-2"
+            style={{ borderRadius: '6px' }}
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>{dict.restartBtn}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBackToTitle}
+            className="w-full py-2 px-4 text-[#57534E] hover:text-[#24221C] text-xs font-semibold cursor-pointer"
+          >
+            {dict.backToTitleBtn}
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};
 
 interface GameOverModalProps {
+  lang: LanguageCode;
   hud: HudSnapshot;
   onPlayAgain: () => void;
   onBackToTitle: () => void;
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
+  lang,
   hud,
   onPlayAgain,
   onBackToTitle,
 }) => {
+  const dict = t(lang);
   const isVictory = hud.outcome === 'victory';
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#24221C]/60 p-4">
@@ -77,28 +88,24 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         <div className="flex items-center justify-center gap-2">
           <Trophy className={`w-7 h-7 ${isVictory ? 'text-[#15803D]' : 'text-[#B91C1C]'}`} />
           <h2 className="text-2xl font-extrabold text-[#24221C]">
-            {isVictory ? 'پیروزی در نبرد قلمرو!' : 'قلعه سقوط کرد'}
+            {isVictory ? dict.victoryTitle : dict.defeatTitle}
           </h2>
         </div>
 
-        <p className="text-xs text-[#57534E] text-center">
-          {isVictory
-            ? `تمام ${hud.enemyCount} قلعه رقیب منهدم شدند و قلمرو به تصرف کامل شما درآمد.`
-            : 'قلعه فرماندهی شما سقوط کرد. با آرایش جدید به میدان برگردید.'}
-        </p>
-
         <div className="grid grid-cols-3 gap-2 py-3 border-t border-b border-[#24221C]/15 text-center">
           <div>
-            <div className="text-[11px] text-[#57534E]">زمان نبرد</div>
+            <div className="text-[11px] text-[#57534E]">Time</div>
             <div className="text-lg font-bold font-mono-num text-[#24221C]">{hud.elapsedSeconds}s</div>
           </div>
           <div>
-            <div className="text-[11px] text-[#57534E]">نیروهای دشمن</div>
+            <div className="text-[11px] text-[#57534E]">{dict.enemiesLabel}</div>
             <div className="text-lg font-bold font-mono-num text-[#1D4ED8]">{hud.enemyUnitsDefeated}</div>
           </div>
           <div>
-            <div className="text-[11px] text-[#57534E]">ساختمان‌ها</div>
-            <div className="text-lg font-bold font-mono-num text-[#15803D]">{hud.buildingsConstructed}</div>
+            <div className="text-[11px] text-[#57534E]">{dict.gameDollarsLabel}</div>
+            <div className="text-lg font-bold font-mono-num text-[#15803D]" dir="ltr">
+              {formatGameDollars(hud.gameDollars, hud.mode)}
+            </div>
           </div>
         </div>
 
@@ -110,14 +117,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             className="w-full py-3 px-4 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-sm border border-[#24221C] cursor-pointer"
             style={{ borderRadius: '6px' }}
           >
-            نبرد مجدد
+            {dict.playAgainBtn}
           </button>
           <button
             type="button"
             onClick={onBackToTitle}
             className="w-full py-2 px-4 text-xs font-semibold text-[#57534E] hover:text-[#24221C] cursor-pointer"
           >
-            بازگشت به منوی اصلی
+            {dict.backToTitleBtn}
           </button>
         </div>
       </div>
@@ -126,6 +133,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 };
 
 interface WalletModalProps {
+  lang: LanguageCode;
   wallet: WalletProfile | null;
   market: CoinMarketState;
   onConnectWallet: (
@@ -138,12 +146,14 @@ interface WalletModalProps {
 }
 
 export const WalletModal: React.FC<WalletModalProps> = ({
+  lang,
   wallet,
   market,
   onConnectWallet,
   onBuyCoins,
   onClose,
 }) => {
+  const dict = t(lang);
   const [username, setUsername] = useState(wallet?.username ?? '');
   const [coinAmount, setCoinAmount] = useState('25');
   const [busy, setBusy] = useState(false);
@@ -154,14 +164,11 @@ export const WalletModal: React.FC<WalletModalProps> = ({
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (username.trim().length < 2) {
-      setMsg('نام کاربری باید حداقل ۲ کاراکتر باشد.');
-      return;
-    }
+    if (username.trim().length < 2) return;
     setBusy(true);
     try {
       await onConnectWallet(username, 'metamask');
-      setMsg('کیف پول متصل شد.');
+      setMsg('Connected.');
     } finally {
       setBusy(false);
     }
@@ -172,7 +179,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     setBusy(true);
     try {
       await onBuyCoins(parsedCoins);
-      setMsg(`${parsedCoins} کوین خریداری و شارژ شد.`);
+      setMsg(`+${parsedCoins} Coins`);
     } finally {
       setBusy(false);
     }
@@ -187,11 +194,11 @@ export const WalletModal: React.FC<WalletModalProps> = ({
         <div className="flex items-center justify-between border-b border-[#24221C]/15 pb-3">
           <div className="flex items-center gap-2">
             <Wallet className="w-5 h-5 text-[#1D4ED8]" />
-            <h2 className="text-lg font-bold text-[#24221C]">کیف پول و خرید کوین بازی</h2>
+            <h2 className="text-lg font-bold text-[#24221C]">{dict.connectWalletBtn}</h2>
           </div>
           <button
             type="button"
-            aria-label="بستن پنجره کیف پول"
+            aria-label="Close"
             onClick={onClose}
             className="p-1 text-[#57534E] hover:text-[#24221C] cursor-pointer"
           >
@@ -202,14 +209,14 @@ export const WalletModal: React.FC<WalletModalProps> = ({
         {!wallet ? (
           <form onSubmit={handleConnect} className="flex flex-col gap-3">
             <label htmlFor="modal-username" className="text-xs font-semibold text-[#3E3A30]">
-              نام کاربری
+              {dict.liveUsernameLabel}
             </label>
             <input
               id="modal-username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="نام کاربری خود را بنویسید"
+              placeholder="Commander"
               className="px-3 py-2 bg-white border border-[#24221C] text-sm text-[#24221C]"
               style={{ borderRadius: '6px' }}
             />
@@ -219,7 +226,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               className="py-2.5 px-4 bg-[#24221C] text-white text-sm font-bold cursor-pointer"
               style={{ borderRadius: '6px' }}
             >
-              اتصال کیف پول (Connect Wallet)
+              {dict.connectWalletBtn}
             </button>
           </form>
         ) : (
@@ -231,13 +238,17 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                   {shortenAddress(wallet.walletAddress)}
                 </div>
               </div>
-              <div className="text-base font-bold font-mono-num text-[#1D4ED8]">
-                {wallet.coinBalance} $
+              <div className="text-end">
+                <div className="text-sm font-bold font-mono-num text-[#15803D] flex items-center gap-1" dir="ltr">
+                  <img src={COIN_ICON_SRC} alt="$" className="w-4 h-4" />
+                  {formatGameDollars(wallet.gameDollars ?? 0, 'live')}
+                </div>
+                <div className="text-xs font-mono-num text-[#1D4ED8]">{wallet.coinBalance} Coins</div>
               </div>
             </div>
 
             <div className="flex items-center justify-between text-xs text-[#57534E]">
-              <span>نرخ فعلی هر کوین (پایه ${BASE_COIN_PRICE_USD.toFixed(2)}):</span>
+              <span>Base ${BASE_COIN_PRICE_USD.toFixed(2)}:</span>
               <span className="font-mono-num font-bold text-[#15803D]">
                 ${market.currentPriceUsd.toFixed(2)}
               </span>
@@ -261,7 +272,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 style={{ borderRadius: '6px' }}
               >
                 <Coins className="w-4 h-4" />
-                <span>خرید (${usdCost.toFixed(2)})</span>
+                <span>{dict.buyBtn} (${usdCost.toFixed(2)})</span>
               </button>
             </div>
           </div>

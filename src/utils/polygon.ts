@@ -1,7 +1,7 @@
 export const POLYGON_CHAIN_ID_DEC = 137;
 export const POLYGON_CHAIN_ID_HEX = '0x89';
 export const POLYGON_USDC_DECIMALS = 6;
-export const LIVE_ENTRY_FEE_USDC_RAW = 5_000_000n; // 5.000000 USDC ($5 entry)
+export const LIVE_ENTRY_FEE_USDC_RAW = 5_000_000n; // Default 5.000000 USDC
 const ERC20_TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const TX_HASH_REGEX = /^0x[a-fA-F0-9]{64}$/;
@@ -13,6 +13,8 @@ export interface PolygonConfigInfo {
   treasuryAddress: string;
   usdcContract: string;
   entryFeeUsd: number;
+  minDepositUsd?: number;
+  maxDepositUsd?: number;
 }
 
 export interface PolygonReceiptLog {
@@ -42,9 +44,13 @@ export function normalizeTxHash(raw: unknown): string | null {
   return TX_HASH_REGEX.test(trimmed) ? trimmed : null;
 }
 
+export function usdToUsdcRaw(usdAmount: number): bigint {
+  const clamped = Math.max(1, Math.min(1000, Number.isFinite(usdAmount) ? usdAmount : 5));
+  return BigInt(Math.round(clamped * 1_000_000));
+}
+
 /**
  * Encodes standard ERC-20 transfer(address recipient, uint256 amount) calldata.
- * Used by MetaMask / Trust Wallet browser providers to send 1.00 USDC on Polygon.
  */
 export function encodeErc20TransferCalldata(
   recipientAddress: string,
@@ -71,8 +77,17 @@ export function verifyPolygonPaymentReceipt(params: {
   usdcContract: string;
   minNativeWei: bigint;
   expectedSender?: string | null;
+  requiredUsd?: number;
 }): { ok: boolean; reason?: string; method?: 'usdc' | 'pol'; paidBy?: string } {
-  const { tx, receipt, treasuryAddress, usdcContract, minNativeWei, expectedSender } = params;
+  const {
+    tx,
+    receipt,
+    treasuryAddress,
+    usdcContract,
+    minNativeWei,
+    expectedSender,
+    requiredUsd = 5,
+  } = params;
   if (!tx || !receipt) {
     return { ok: false, reason: 'تراکنش در شبکه Polygon یافت نشد یا هنوز تایید نشده است.' };
   }
@@ -88,7 +103,9 @@ export function verifyPolygonPaymentReceipt(params: {
     return { ok: false, reason: 'آدرس فرستنده تراکنش با کیف پول متصل‌شده مطابقت ندارد.' };
   }
 
-  // 1. Check ERC-20 USDC Transfer event to treasury >= 1.00 USDC
+  const minUsdcRaw = usdToUsdcRaw(requiredUsd);
+
+  // 1. Check ERC-20 USDC Transfer event to treasury >= requiredUsd USDC
   for (const log of receipt.logs ?? []) {
     const logAddr = (log.address || '').trim().toLowerCase();
     const topics = log.topics ?? [];
@@ -100,19 +117,20 @@ export function verifyPolygonPaymentReceipt(params: {
       const toAddr = extractAddressFromTopic(topics[2]);
       if (toAddr === treasury && log.data && /^0x[a-fA-F0-9]+$/.test(log.data)) {
         const amount = BigInt(log.data);
-        if (amount >= LIVE_ENTRY_FEE_USDC_RAW) {
+        if (amount >= minUsdcRaw) {
           return { ok: true, method: 'usdc', paidBy: sender };
         }
       }
     }
   }
 
-  // 2. Alternatively check native POL/MATIC direct transfer to treasury
+  // 2. Alternatively check native POL/MATIC direct transfer to treasury scaled by requiredUsd/5
   const txTo = (tx.to || receipt.to || '').trim().toLowerCase();
   if (txTo === treasury && tx.value) {
     try {
       const wei = BigInt(tx.value);
-      if (wei >= minNativeWei) {
+      const scaledMinWei = (minNativeWei * BigInt(Math.round(requiredUsd * 100))) / 500n;
+      if (wei >= scaledMinWei) {
         return { ok: true, method: 'pol', paidBy: sender };
       }
     } catch {
@@ -122,6 +140,6 @@ export function verifyPolygonPaymentReceipt(params: {
 
   return {
     ok: false,
-    reason: 'مبلغ یا گیرنده تراکنش با ورودی ۵ دلار (5 USDC یا معادل POL) به آدرس بازی مطابقت ندارد.',
+    reason: `مبلغ یا گیرنده تراکنش با واریز ${requiredUsd} دلار (${requiredUsd} USDC یا معادل POL) به آدرس بازی مطابقت ندارد.`,
   };
 }

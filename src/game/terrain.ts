@@ -182,9 +182,9 @@ export function generateFactionLayouts(
       placedCastles.push({ x: chosenX, y: chosenY });
     }
 
-    const toPlayerAngle = Math.atan2(pCorner.y - chosenY, pCorner.x - chosenX);
-    const dirX = Math.cos(toPlayerAngle) >= 0 ? 1 : -1;
-    const dirY = Math.sin(toPlayerAngle) >= 0 ? 1 : -1;
+    const toCenterAngle = Math.atan2(worldH * 0.5 - chosenY, worldW * 0.5 - chosenX);
+    const dirX = Math.cos(toCenterAngle) >= 0 ? 1 : -1;
+    const dirY = Math.sin(toCenterAngle) >= 0 ? 1 : -1;
     const padX = enemies.length <= 4 ? 720 : 560;
     const padY = enemies.length <= 4 ? 540 : 440;
 
@@ -193,7 +193,7 @@ export function generateFactionLayouts(
       castleY: chosenY,
       dirX,
       dirY,
-      frontAngle: toPlayerAngle,
+      frontAngle: toCenterAngle,
       zoneBounds: {
         minX: Math.max(80, chosenX - padX),
         maxX: Math.min(worldW - 80, chosenX + padX),

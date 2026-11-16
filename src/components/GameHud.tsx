@@ -1,18 +1,19 @@
 import React, { useState } from 'react';
 import {
   Building2,
-  Clock,
   Coins,
   Compass,
   Crosshair,
   Flame,
   Hammer,
   Hand,
+  Handshake,
   Home,
   Pause,
   RotateCcw,
   Shield,
   Sprout,
+  Store,
   Swords,
   Trees,
   Users,
@@ -26,16 +27,27 @@ import {
 import { getCrestOption } from '../game/crests';
 import {
   BUILDING_BLUEPRINTS,
+  COIN_ICON_SRC,
   COIN_SUPPLY_PACKS,
   UNIT_BLUEPRINTS,
   canAffordBuilding,
-  canAffordUnit,
+  canAffordUnitFull,
+  formatGameDollars,
+  getUnitDollarCost,
 } from '../game/economy';
 import { SpriteAtlas } from '../game/sprites';
-import { BuildingKind, Resources, UnitKind, WalletProfile } from '../game/types';
+import {
+  BuildingKind,
+  LanguageCode,
+  Resources,
+  UnitKind,
+  WalletProfile,
+} from '../game/types';
+import { getBiomeLabel, t } from '../i18n/translations';
 import { HudSnapshot } from './BattlefieldCanvas';
 
 interface GameHudProps {
+  lang: LanguageCode;
   hud: HudSnapshot;
   resources: Resources;
   wallet: WalletProfile | null;
@@ -48,9 +60,13 @@ interface GameHudProps {
   onSelectBuildMode: (kind: BuildingKind | null) => void;
   onSetBatchSize: (size: 1 | 3 | 5) => void;
   onTrainUnit: (kind: UnitKind) => void;
+  onCycleBarracks: () => void;
   onSelectAllArmy: () => void;
+  onDeselectUnits: () => void;
   onSpendCoinPack: (packId: 'rations' | 'materials' | 'tank_squad') => void;
   onOpenWalletModal: () => void;
+  onOpenDiplomacy: () => void;
+  onOpenMarket: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
@@ -65,6 +81,14 @@ const UNIT_OPTIONS: UnitKind[] = [
   'tank',
 ];
 
+function formatCompactUsd(amount: number): string {
+  if (amount >= 1000) {
+    const k = amount / 1000;
+    return `$${Number.isInteger(k) ? k : k.toFixed(1)}K`;
+  }
+  return `$${amount}`;
+}
+
 function renderBuildingIcon(kind: BuildingKind, sprites: SpriteAtlas, className = 'w-4 h-4 shrink-0') {
   switch (kind) {
     case 'house':
@@ -77,7 +101,7 @@ function renderBuildingIcon(kind: BuildingKind, sprites: SpriteAtlas, className 
         return (
           <img
             src={thumb}
-            alt="پادگان"
+            alt="Barracks"
             referrerPolicy="no-referrer"
             className={`${className} object-contain`}
           />
@@ -94,6 +118,7 @@ function renderBuildingIcon(kind: BuildingKind, sprites: SpriteAtlas, className 
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
+  lang,
   hud,
   resources,
   wallet,
@@ -106,39 +131,69 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSelectBuildMode,
   onSetBatchSize,
   onTrainUnit,
+  onCycleBarracks,
   onSelectAllArmy,
+  onDeselectUnits,
   onSpendCoinPack,
   onOpenWalletModal,
+  onOpenDiplomacy,
+  onOpenMarket,
   onToggleMute,
   onTogglePause,
   onRestart,
 }) => {
   const [mobileTab, setMobileTab] = useState<'build' | 'army' | 'tactics'>('build');
+  const dict = t(lang);
+
+  const getBuildingShortLabel = (kind: BuildingKind): string => {
+    switch (kind) {
+      case 'house':
+        return dict.house;
+      case 'apartment':
+        return dict.apartment;
+      case 'barracks':
+        return dict.barracks;
+      case 'farm':
+        return dict.farm;
+      case 'quarry':
+      default:
+        return dict.quarry;
+    }
+  };
+
+  const getUnitShortLabel = (kind: UnitKind): string => {
+    switch (kind) {
+      case 'rifle_square':
+        return dict.rifleSquare;
+      case 'rifle_diamond':
+        return dict.rifleDiamond;
+      case 'rifle_scout':
+        return dict.rifleScout;
+      case 'rifle_elite':
+        return dict.rifleElite;
+      case 'tank':
+      default:
+        return dict.tank;
+    }
+  };
 
   const tensionBadge = (() => {
-    if (hud.tensionPhase === 'breathing') {
-      return {
-        label: `تنفس ${hud.breathingRemainingSec}s`,
-        cls: 'bg-[#DCFCE7] text-[#14532D] border-[#15803D]',
-        icon: <Clock className="w-3.5 h-3.5 shrink-0" />,
-      };
-    }
     if (hud.tensionPhase === 'skirmish') {
       return {
-        label: 'درگیری مرزی',
+        label: 'I · Skirmish',
         cls: 'bg-[#FEF3C7] text-[#92400E] border-[#D97706]',
         icon: <Swords className="w-3.5 h-3.5 shrink-0" />,
       };
     }
     if (hud.tensionPhase === 'intense') {
       return {
-        label: 'تنش بالا',
+        label: 'II · Intense',
         cls: 'bg-[#FFEDD5] text-[#9A3412] border-[#EA580C]',
         icon: <Flame className="w-3.5 h-3.5 shrink-0" />,
       };
     }
     return {
-      label: 'جنگ تمام‌عیار',
+      label: 'III · Total War',
       cls: 'bg-[#FEE2E2] text-[#991B1B] border-[#B91C1C]',
       icon: <Flame className="w-3.5 h-3.5 shrink-0" />,
     };
@@ -149,13 +204,13 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* TOP PERIMETER BAR */}
       <div className="flex flex-col gap-1.5 w-full">
         <div className="flex flex-wrap items-center justify-between gap-1.5 w-full">
-          {/* Resources + Army + Ration Cohesion */}
+          {/* Resources + Game Dollars + Army */}
           <div
-            className="pointer-events-auto flex flex-wrap items-center gap-2 sm:gap-3 px-2.5 sm:px-3.5 py-1.5 bg-[#F9F7F2]/95 border border-[#24221C] shadow-[3px_3px_0px_#24221C]"
+            className="pointer-events-auto flex flex-wrap items-center gap-2 sm:gap-2.5 px-2.5 sm:px-3 py-1.5 bg-[#F9F7F2]/95 border border-[#24221C] shadow-[3px_3px_0px_#24221C]"
             style={{ borderRadius: '6px' }}
           >
-            <div className="flex items-center gap-1" title="آب (تغذیه)">
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true">
+            <div className="flex items-center gap-1">
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
                 <path
                   d="M12 2.5C12 2.5 5.5 10.2 5.5 14.5C5.5 18.1 8.4 21 12 21C15.6 21 18.5 18.1 18.5 14.5C18.5 10.2 12 2.5 12 2.5Z"
                   fill="#2563EB"
@@ -163,12 +218,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   strokeWidth="1.8"
                 />
               </svg>
-              <span className="text-[11px] text-[#57534E]">آب</span>
+              <span className="text-[11px] text-[#57534E]">{dict.water}</span>
               <span className="text-xs sm:text-sm font-bold font-mono-num text-[#1D4ED8]">{hud.water}</span>
             </div>
 
-            <div className="flex items-center gap-1" title="گندم (تغذیه)">
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true">
+            <div className="flex items-center gap-1">
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
                 <path
                   d="M12 21V5M12 8L8 5M12 11L16 8M12 14L8 11M12 17L16 14"
                   stroke="#B45309"
@@ -176,30 +231,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                   strokeLinecap="round"
                 />
               </svg>
-              <span className="text-[11px] text-[#57534E]">گندم</span>
+              <span className="text-[11px] text-[#57534E]">{dict.wheat}</span>
               <span className="text-xs sm:text-sm font-bold font-mono-num text-[#B45309]">{hud.wheat}</span>
             </div>
 
-            <div className="flex items-center gap-1" title="چوب (منابع ساخت پادگان و خانه)">
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true">
+            <div className="flex items-center gap-1">
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
                 <polygon points="12,3 5,15 19,15" fill="#15803D" stroke="#24221C" strokeWidth="1.6" />
                 <rect x="10.5" y="15" width="3" height="6" fill="#552200" />
               </svg>
-              <span className="text-[11px] text-[#57534E]">چوب</span>
+              <span className="text-[11px] text-[#57534E]">{dict.wood}</span>
               <span className="text-xs sm:text-sm font-bold font-mono-num text-[#15803D]">{hud.wood}</span>
             </div>
 
-            <div className="flex items-center gap-1" title="سنگ (منابع ساخت پادگان و خانه)">
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true">
+            <div className="flex items-center gap-1">
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
                 <polygon points="4,18 7,8 14,5 20,11 19,18" fill="#78716C" stroke="#24221C" strokeWidth="1.8" />
               </svg>
-              <span className="text-[11px] text-[#57534E]">سنگ</span>
+              <span className="text-[11px] text-[#57534E]">{dict.stone}</span>
               <span className="text-xs sm:text-sm font-bold font-mono-num text-[#44403C]">{hud.stone}</span>
             </div>
 
-            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs border-r border-[#24221C]/20 pr-2">
+            {/* Game Dollars Reserve with Bronze Coin SVG */}
+            <div
+              data-testid="hud-game-dollars"
+              title={dict.gameDollarsLabel}
+              className="flex items-center gap-1 px-1.5 py-0.5 bg-[#FEF3C7] border border-[#24221C] font-mono-num font-extrabold text-xs sm:text-sm text-[#92400E]"
+              style={{ borderRadius: '4px' }}
+              dir="ltr"
+            >
+              <img src={COIN_ICON_SRC} alt="$" className="w-4 h-4 shrink-0" />
+              <span>{formatGameDollars(hud.gameDollars, hud.mode)}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs border-s border-[#24221C]/20 ps-2">
               <span className="font-mono-num font-bold text-[#24221C]">
-                ارتش {hud.popCount}/{hud.popCap}
+                {dict.army} {hud.popCount}/{hud.popCap}
               </span>
               <span
                 className={`font-mono-num font-bold ${
@@ -211,7 +278,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Center: Tension Phase + Castle HP & Enemy Count (Responsive Mobile + Desktop) */}
+          {/* Center: Tension Phase + Castle HP & Enemy Count */}
           <div
             className="pointer-events-auto flex items-center gap-2 px-2.5 py-1.5 bg-[#F9F7F2]/95 border border-[#24221C] shadow-[3px_3px_0px_#24221C]"
             style={{ borderRadius: '6px' }}
@@ -241,31 +308,29 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="flex items-center gap-1 text-[10px] sm:text-xs font-bold text-[#B91C1C] whitespace-nowrap">
               <Swords className="w-3.5 h-3.5 shrink-0" />
               <span className="font-mono-num">
-                دشمن {hud.enemyCastlesAlive}/{hud.enemyCount}
+                {dict.enemiesLabel} {hud.enemyCastlesAlive}/{hud.enemyCount}
               </span>
             </div>
 
-            {/* Biome + Enemy Crest Mini-bars on large desktop */}
             <span
               data-testid="hud-biome-badge"
               className="hidden sm:flex items-center gap-1 text-[10px] font-bold text-[#14532D] bg-[#DCFCE7] px-1.5 py-0.5 border border-[#15803D]/50 whitespace-nowrap"
               style={{ borderRadius: '4px' }}
-              title={`اقلیم نقشه: ${hud.biomeLabelFa}`}
             >
               <Trees className="w-3 h-3 shrink-0" />
-              <span>{hud.biomeLabelFa}</span>
+              <span>{getBiomeLabel(lang, hud.biome)}</span>
             </span>
 
-            <div className="hidden lg:flex items-center gap-1.5 border-r border-[#24221C]/20 pr-2">
+            <div className="hidden lg:flex items-center gap-1.5 border-s border-[#24221C]/20 ps-2">
               {hud.enemyCastles.slice(0, 5).map((ec) => {
                 const ecCrest = getCrestOption(ec.crestId);
                 return (
-                  <div key={ec.faction} className="flex items-center gap-1" title={`قلعه ${ec.labelFa}: ${ec.hp}`}>
+                  <div key={ec.faction} className="flex items-center gap-1" title={`${ec.labelFa}: ${ec.hp}`}>
                     <img
                       src={ecCrest.src}
                       alt={ec.labelFa}
                       referrerPolicy="no-referrer"
-                      className={`w-3.5 h-3.5 object-cover border border-[#24221C]/50 ${ec.hp <= 0 ? 'opacity-35 grayscale' : ''}`}
+                      className={`w-3.5 h-3.5 object-cover border border-[#24221C]/50 ${ec.hp <= 0 ? 'opacity-25 grayscale' : ''}`}
                       style={{ borderRadius: '2px' }}
                     />
                     <div className="w-5 h-1.5 bg-[#E6DFD1] border border-[#24221C]/70 overflow-hidden">
@@ -288,8 +353,19 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Top Right: Mode Badge / Live Wallet + Utility Icons */}
+          {/* Top Right: Mode / Multiplayer Room Badge + Utility Icons */}
           <div className="pointer-events-auto flex items-center gap-1">
+            {hud.roomCode && (
+              <span
+                data-testid="hud-room-code-badge"
+                className="px-2 py-1.5 bg-[#1D4ED8] text-white border border-[#24221C] text-[11px] font-mono-num font-bold"
+                style={{ borderRadius: '6px' }}
+                dir="ltr"
+              >
+                MP {hud.roomCode}
+              </span>
+            )}
+
             {hud.mode === 'demo' ? (
               <div
                 data-testid="demo-player-badge"
@@ -298,12 +374,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 <img
                   src={getCrestOption(hud.playerCrestId).src}
-                  alt={getCrestOption(hud.playerCrestId).labelFa}
+                  alt={hud.demoPlayerName}
                   referrerPolicy="no-referrer"
                   className="w-4 h-4 object-cover border border-[#24221C]/60"
                   style={{ borderRadius: '3px' }}
                 />
-                <span>دمو · {hud.demoPlayerName || 'فرمانده'}</span>
+                <span>{hud.demoPlayerName || 'Commander'}</span>
               </div>
             ) : (
               <>
@@ -311,12 +387,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                   data-testid="live-earnings-badge"
                   className="flex items-center gap-1 px-2 py-1.5 bg-[#DCFCE7] border border-[#15803D] shadow-[2px_2px_0px_#24221C] text-[11px] font-bold text-[#14532D] whitespace-nowrap"
                   style={{ borderRadius: '6px' }}
-                  title="هر کوین جایزه نبرد معادل $0.50 به‌صورت خودکار به کیف پول شما واریز می‌شود"
                 >
                   <Coins className="w-3.5 h-3.5 text-[#15803D]" />
                   <span className="font-mono-num" dir="ltr">
-                    +{hud.liveCoinsEarned} ($
-                    {(hud.liveCoinsEarned * 0.5).toFixed(2)})
+                    +{hud.liveCoinsEarned} (${(hud.liveCoinsEarned * 0.5).toFixed(2)})
                   </span>
                 </div>
 
@@ -332,14 +406,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                 >
                   <img
                     src={getCrestOption(hud.playerCrestId).src}
-                    alt={getCrestOption(hud.playerCrestId).labelFa}
+                    alt={hud.demoPlayerName}
                     referrerPolicy="no-referrer"
                     className="w-4 h-4 object-cover border border-[#24221C]/60"
                     style={{ borderRadius: '3px' }}
                   />
                   <Wallet className="w-3.5 h-3.5 text-[#7C3AED]" />
                   <span className="font-mono-num" data-testid="hud-coin-balance">
-                    {wallet ? `${wallet.coinBalance} کوین` : 'کیف پول'}
+                    {wallet ? `${wallet.coinBalance}` : 'Wallet'}
                   </span>
                 </button>
               </>
@@ -349,7 +423,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               tabIndex={-1}
               aria-label="Center Camera"
-              title="دوربین روی قلعه"
+              title={dict.myCastle}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onCenterCamera();
@@ -364,7 +438,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               tabIndex={-1}
               aria-label={muted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
-              title="صدا [M]"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onToggleMute();
@@ -379,7 +452,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               tabIndex={-1}
               aria-label="Pause Game [P]"
-              title="توقف [P]"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onTogglePause();
@@ -394,7 +466,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               type="button"
               tabIndex={-1}
               aria-label="Restart Match [R]"
-              title="شروع مجدد [R]"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onRestart();
@@ -408,10 +479,10 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* MOBILE FLOATING TOUCH MODE & ZOOM CONTROLS (RIGHT SIDE ABOVE DOCK, OPPOSITE LEFT MINIMAP) */}
+      {/* MOBILE FLOATING TOUCH MODE & ZOOM CONTROLS */}
       <div className="flex md:hidden justify-end pointer-events-none my-auto" dir="ltr">
         <div
-          dir="rtl"
+          dir={lang === 'fa' ? 'rtl' : 'ltr'}
           className="pointer-events-auto flex flex-col gap-1.5 bg-[#F9F7F2]/95 p-1.5 border border-[#24221C] shadow-[3px_3px_0px_#24221C]"
           style={{ borderRadius: '8px' }}
         >
@@ -427,12 +498,12 @@ export const GameHud: React.FC<GameHudProps> = ({
             style={{ borderRadius: '5px' }}
           >
             {touchTool === 'command' ? <Crosshair className="w-3.5 h-3.5" /> : <Hand className="w-3.5 h-3.5" />}
-            <span>{touchTool === 'command' ? 'فرمان' : 'نقشه'}</span>
+            <span>{touchTool === 'command' ? dict.toolCommand : dict.toolPan}</span>
           </button>
           <div className="flex items-center gap-1">
             <button
               type="button"
-              aria-label="بزرگنمایی"
+              aria-label="Zoom In"
               onClick={() => onZoomDelta(0.12)}
               className="flex-1 p-1.5 bg-white border border-[#24221C]/60 flex items-center justify-center cursor-pointer"
               style={{ borderRadius: '4px' }}
@@ -441,7 +512,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
             <button
               type="button"
-              aria-label="کوچکنمایی"
+              aria-label="Zoom Out"
               onClick={() => onZoomDelta(-0.12)}
               className="flex-1 p-1.5 bg-white border border-[#24221C]/60 flex items-center justify-center cursor-pointer"
               style={{ borderRadius: '4px' }}
@@ -453,13 +524,12 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* BOTTOM COMMAND DOCK */}
-      <div className="flex flex-col gap-1 w-full max-w-[1400px] mx-auto">
-        {/* Compact Status / Event Banner */}
+      <div className="flex flex-col gap-1 w-full max-w-[1440px] mx-auto">
         <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 text-[10px] sm:text-[11px] font-medium text-[#24221C]">
           <div className="flex items-center gap-1.5 max-w-full">
             <span className="bg-[#F9F7F2]/95 px-2 py-0.5 border border-[#24221C]/50 truncate max-w-full" style={{ borderRadius: '4px' }}>
               {hud.activeBuildMode
-                ? `ساخت «${BUILDING_BLUEPRINTS[hud.activeBuildMode].labelFa}»: روی زمین قلمرو خود لمس/کلیک کنید`
+                ? `${getBuildingShortLabel(hud.activeBuildMode)} → Click / Tap map`
                 : hud.eventMessage}
             </span>
             {hud.activeBuildMode && (
@@ -470,60 +540,90 @@ export const GameHud: React.FC<GameHudProps> = ({
                 style={{ borderRadius: '4px' }}
               >
                 <X className="w-3 h-3" />
-                <span>لغو ساخت</span>
+                <span>{dict.cancelBuild}</span>
               </button>
             )}
           </div>
           {hud.selectedUnitCount > 0 && (
-            <span className="bg-[#1D4ED8] text-white px-2 py-0.5 font-mono-num whitespace-nowrap" style={{ borderRadius: '4px' }}>
-              {hud.selectedUnitCount} نیرو آماده فرمان
-            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-deselect-units-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onDeselectUnits();
+              }}
+              className="pointer-events-auto flex items-center gap-1 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white px-2.5 py-1 border border-[#24221C] font-mono-num font-bold whitespace-nowrap cursor-pointer shadow-[2px_2px_0px_#24221C]"
+              style={{ borderRadius: '4px' }}
+              title={dict.cancelBuild}
+            >
+              <span>
+                {hud.selectedUnitCount} {dict.army}
+              </span>
+              <X className="w-3.5 h-3.5 shrink-0" />
+            </button>
           )}
         </div>
 
-        {/* MOBILE ICONIFIED TABBED STRATEGIC MENU (< md, ZERO horizontal cutoff) */}
+        {/* MOBILE ICONIFIED TABBED MENU (< md) */}
         <div
           className="flex flex-col md:hidden pointer-events-auto bg-[#F9F7F2] border-2 border-[#24221C] shadow-[4px_4px_0px_#24221C] overflow-hidden"
           style={{ borderRadius: '8px' }}
         >
-          {/* Mobile Tab Selector */}
-          <div className="grid grid-cols-3 border-b border-[#24221C]/20 bg-[#EDE7DA]">
+          <div className="grid grid-cols-5 border-b border-[#24221C]/20 bg-[#EDE7DA]">
             <button
               type="button"
               onClick={() => setMobileTab('build')}
               data-testid="mobile-tab-build"
-              className={`py-2 px-2 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`py-2 px-1 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                 mobileTab === 'build' ? 'bg-[#1D4ED8] text-white' : 'text-[#24221C]'
               }`}
             >
-              <Hammer className="w-4 h-4" />
-              <span>ساخت‌وساز</span>
+              <Hammer className="w-3.5 h-3.5" />
+              <span>{dict.tabBuild}</span>
             </button>
             <button
               type="button"
               onClick={() => setMobileTab('army')}
               data-testid="mobile-tab-army"
-              className={`py-2 px-2 text-xs font-bold flex items-center justify-center gap-1.5 border-r border-l border-[#24221C]/20 cursor-pointer ${
+              className={`py-2 px-1 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 border-s border-[#24221C]/20 cursor-pointer ${
                 mobileTab === 'army' ? 'bg-[#1D4ED8] text-white' : 'text-[#24221C]'
               }`}
             >
-              <Swords className="w-4 h-4" />
-              <span>پادگان ({hud.queueCount})</span>
+              <Swords className="w-3.5 h-3.5" />
+              <span>{dict.tabArmy}</span>
             </button>
             <button
               type="button"
               onClick={() => setMobileTab('tactics')}
               data-testid="mobile-tab-tactics"
-              className={`py-2 px-2 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`py-2 px-1 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 border-s border-[#24221C]/20 cursor-pointer ${
                 mobileTab === 'tactics' ? 'bg-[#1D4ED8] text-white' : 'text-[#24221C]'
               }`}
             >
-              <Compass className="w-4 h-4" />
-              <span>فرماندهی</span>
+              <Compass className="w-3.5 h-3.5" />
+              <span>{dict.tabTactics}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDiplomacy}
+              data-testid="mobile-tab-diplomacy"
+              className="py-2 px-1 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 border-s border-[#24221C]/20 bg-[#FEF3C7] text-[#92400E] cursor-pointer"
+            >
+              <Handshake className="w-3.5 h-3.5" />
+              <span>{dict.tabDiplomacy}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenMarket}
+              data-testid="mobile-tab-market"
+              className="py-2 px-1 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 border-s border-[#24221C]/20 bg-[#DCFCE7] text-[#14532D] cursor-pointer"
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>{dict.tabMarket}</span>
             </button>
           </div>
 
-          {/* Mobile Tab Content */}
           <div className="p-2">
             {mobileTab === 'build' && (
               <div className="grid grid-cols-5 gap-1">
@@ -531,20 +631,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                   const bp = BUILDING_BLUEPRINTS[kind];
                   const active = hud.activeBuildMode === kind;
                   const affordable = canAffordBuilding(resources, kind);
-                  const shortLabel =
-                    kind === 'house'
-                      ? 'خانه'
-                      : kind === 'apartment'
-                        ? 'برج'
-                        : kind === 'barracks'
-                          ? 'پادگان'
-                          : kind === 'farm'
-                            ? 'مزرعه'
-                            : 'کارگاه';
                   return (
                     <button
                       key={kind}
                       type="button"
+                      data-testid={`mobile-build-${kind}`}
                       onClick={() => onSelectBuildMode(active ? null : kind)}
                       className={`py-1.5 px-1 border flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                         active
@@ -556,7 +647,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       style={{ borderRadius: '6px' }}
                     >
                       {renderBuildingIcon(kind, sprites, 'w-4 h-4')}
-                      <span className="text-[10px] font-bold">{shortLabel}</span>
+                      <span className="text-[10px] font-bold truncate max-w-full">{getBuildingShortLabel(kind)}</span>
                       <span className="text-[8px] font-mono-num opacity-85">
                         {bp.woodCost}/{bp.stoneCost}
                       </span>
@@ -585,36 +676,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                         x{sz}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      data-testid="mobile-cycle-barracks-btn"
+                      onClick={onCycleBarracks}
+                      className="px-2 py-1 text-[10px] font-mono-num font-bold bg-[#EDE7DA] border border-[#24221C] text-[#1D4ED8] cursor-pointer"
+                      style={{ borderRadius: '4px' }}
+                    >
+                      {hud.selectedBarracksIndex
+                        ? `#${hud.selectedBarracksIndex}/${Math.max(1, hud.totalOwnBarracks)} (${hud.selectedBarracksQueueCount})`
+                        : `${dict.barracks} (${hud.totalOwnBarracks})`}
+                    </button>
                   </div>
                   <button
                     type="button"
-                    onClick={onSelectAllArmy}
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onSelectAllArmy();
+                    }}
                     className="px-2.5 py-1 bg-[#1D4ED8] text-white text-[10px] font-bold border border-[#24221C] flex items-center gap-1 cursor-pointer"
                     style={{ borderRadius: '5px' }}
                   >
                     <Users className="w-3.5 h-3.5" />
-                    <span>انتخاب کل ارتش</span>
+                    <span>{dict.selectAllArmy}</span>
                   </button>
                 </div>
                 <div className="grid grid-cols-5 gap-1">
                   {UNIT_OPTIONS.map((kind) => {
-                    const bp = UNIT_BLUEPRINTS[kind];
-                    const affordable = canAffordUnit(resources, kind);
+                    const unitDollar = getUnitDollarCost(kind, hud.mode);
+                    const affordable = canAffordUnitFull(resources, hud.gameDollars, kind, hud.mode);
                     const thumb = sprites[kind]?.dataUrl;
-                    const shortUnit =
-                      kind === 'rifle_square'
-                        ? 'تفنگدار'
-                        : kind === 'rifle_diamond'
-                          ? 'تکاور'
-                          : kind === 'rifle_scout'
-                            ? 'پیشرو'
-                            : kind === 'rifle_elite'
-                              ? 'گارد'
-                              : 'تانک';
                     return (
                       <button
                         key={kind}
                         type="button"
+                        data-testid={`mobile-train-${kind}`}
                         onClick={() => onTrainUnit(kind)}
                         className={`py-1 px-0.5 border flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           affordable
@@ -626,14 +723,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                         {thumb && (
                           <img
                             src={thumb}
-                            alt={bp.labelFa}
+                            alt={getUnitShortLabel(kind)}
                             referrerPolicy="no-referrer"
                             className="w-5 h-5 object-contain"
                           />
                         )}
-                        <span className="text-[10px] font-bold">{shortUnit}</span>
-                        <span className="text-[8px] font-mono-num opacity-80">
-                          {bp.waterCost}·{bp.wheatCost}
+                        <span className="text-[9px] font-bold truncate max-w-full">{getUnitShortLabel(kind)}</span>
+                        <span className="text-[8px] font-mono-num font-bold text-[#92400E]" dir="ltr">
+                          {formatCompactUsd(unitDollar)}
                         </span>
                       </button>
                     );
@@ -646,12 +743,16 @@ export const GameHud: React.FC<GameHudProps> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={onSelectAllArmy}
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectAllArmy();
+                  }}
                   className="flex-1 py-2 px-2 bg-[#1D4ED8] text-white text-[11px] font-bold border border-[#24221C] flex items-center justify-center gap-1 cursor-pointer"
                   style={{ borderRadius: '6px' }}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  <span>کل ارتش</span>
+                  <span>{dict.selectAllArmy}</span>
                 </button>
                 <button
                   type="button"
@@ -660,7 +761,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   style={{ borderRadius: '6px' }}
                 >
                   <Compass className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                  <span>قلعه من</span>
+                  <span>{dict.myCastle}</span>
                 </button>
                 {hud.mode === 'live' &&
                   COIN_SUPPLY_PACKS.map((pack) => (
@@ -672,9 +773,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       style={{ borderRadius: '6px' }}
                     >
                       <Coins className="w-3.5 h-3.5 text-[#B45309]" />
-                      <span>
-                        {pack.id === 'rations' ? 'غذا' : pack.id === 'materials' ? 'مصالح' : 'تانک'} ({pack.coinCost}$)
-                      </span>
+                      <span>({pack.coinCost})</span>
                     </button>
                   ))}
               </div>
@@ -687,33 +786,23 @@ export const GameHud: React.FC<GameHudProps> = ({
           className="hidden md:flex pointer-events-auto items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#F9F7F2] border border-[#24221C] shadow-[3px_3px_0px_#24221C] overflow-x-auto"
           style={{ borderRadius: '7px' }}
         >
-          {/* Iconified Building Buttons */}
+          {/* Building Buttons */}
           <div className="flex items-center gap-1 shrink-0">
             {BUILD_OPTIONS.map((kind) => {
               const bp = BUILDING_BLUEPRINTS[kind];
               const active = hud.activeBuildMode === kind;
               const affordable = canAffordBuilding(resources, kind);
-              const shortLabel =
-                kind === 'house'
-                  ? 'خانه'
-                  : kind === 'apartment'
-                    ? 'برج'
-                    : kind === 'barracks'
-                      ? 'پادگان'
-                      : kind === 'farm'
-                        ? 'مزرعه'
-                        : 'کارگاه';
               return (
                 <button
                   key={kind}
                   type="button"
                   tabIndex={-1}
-                  title={`${bp.labelFa} — ${bp.roleHint}`}
+                  data-testid={`hud-build-${kind}`}
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSelectBuildMode(active ? null : kind);
                   }}
-                  className={`px-2 py-1 border text-right transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  className={`px-2 py-1 border transition-colors cursor-pointer flex items-center gap-1.5 ${
                     active
                       ? 'bg-[#1D4ED8] text-white border-[#24221C]'
                       : affordable
@@ -723,10 +812,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                   style={{ borderRadius: '5px' }}
                 >
                   {renderBuildingIcon(kind, sprites, 'w-4 h-4 shrink-0')}
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-bold whitespace-nowrap">{shortLabel}</span>
-                    <span className="text-[9px] font-mono-num opacity-85 whitespace-nowrap">
-                      {bp.woodCost}چ/{bp.stoneCost}س
+                  <div className="flex flex-col text-start">
+                    <span className="text-[11px] font-bold whitespace-nowrap">{getBuildingShortLabel(kind)}</span>
+                    <span className="text-[9px] font-mono-num opacity-85 whitespace-nowrap" dir="ltr">
+                      {bp.woodCost}/{bp.stoneCost}
                     </span>
                   </div>
                 </button>
@@ -736,7 +825,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
           <div className="h-7 w-px bg-[#24221C]/20 shrink-0" aria-hidden="true" />
 
-          {/* Barracks Training + Sprite Icons */}
+          {/* Barracks Training + Dollar Costs */}
           <div className="flex items-center gap-1 shrink-0">
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center gap-0.5">
@@ -745,7 +834,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                     key={sz}
                     type="button"
                     tabIndex={-1}
-                    title={`تعداد اعزام: ${sz}`}
                     onClick={(e) => {
                       e.currentTarget.blur();
                       onSetBatchSize(sz);
@@ -761,31 +849,37 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </button>
                 ))}
               </div>
-              <span className="text-[9px] font-mono-num text-[#57534E] text-center">
-                {hud.queueCount > 0 ? `صف: ${hud.queueCount}` : 'پادگان'}
-              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-cycle-barracks-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onCycleBarracks();
+                }}
+                title={dict.barracks}
+                className="px-1.5 py-0.5 text-[9px] font-mono-num font-bold text-[#1D4ED8] bg-[#EDE7DA] hover:bg-[#DBEAFE] border border-[#24221C]/50 text-center cursor-pointer whitespace-nowrap"
+                style={{ borderRadius: '3px' }}
+              >
+                {hud.selectedBarracksIndex
+                  ? `#${hud.selectedBarracksIndex}/${Math.max(1, hud.totalOwnBarracks)} · Q:${hud.selectedBarracksQueueCount}`
+                  : hud.queueCount > 0
+                    ? `Q:${hud.queueCount}`
+                    : dict.barracks}
+              </button>
             </div>
 
             {UNIT_OPTIONS.map((kind) => {
               const bp = UNIT_BLUEPRINTS[kind];
-              const affordable = canAffordUnit(resources, kind);
+              const unitUsd = getUnitDollarCost(kind, hud.mode);
+              const affordable = canAffordUnitFull(resources, hud.gameDollars, kind, hud.mode);
               const thumb = sprites[kind]?.dataUrl;
-              const shortUnit =
-                kind === 'rifle_square'
-                  ? 'تفنگدار'
-                  : kind === 'rifle_diamond'
-                    ? 'تکاور'
-                    : kind === 'rifle_scout'
-                      ? 'پیشرو'
-                      : kind === 'rifle_elite'
-                        ? 'گارد آبی'
-                        : 'تانک';
               return (
                 <button
                   key={kind}
                   type="button"
                   tabIndex={-1}
-                  title={`${bp.labelFa} — ${bp.roleHint}`}
+                  data-testid={`hud-train-${kind}`}
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onTrainUnit(kind);
@@ -800,15 +894,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                   {thumb && (
                     <img
                       src={thumb}
-                      alt={bp.labelFa}
+                      alt={getUnitShortLabel(kind)}
                       referrerPolicy="no-referrer"
                       className="w-5 h-5 object-contain shrink-0"
                     />
                   )}
-                  <div className="flex flex-col text-right">
-                    <span className="text-[11px] font-bold whitespace-nowrap">{shortUnit}</span>
-                    <span className="text-[9px] font-mono-num opacity-80 whitespace-nowrap">
-                      {bp.waterCost}آب·{bp.wheatCost}گ
+                  <div className="flex flex-col text-start">
+                    <span className="text-[11px] font-bold whitespace-nowrap">{getUnitShortLabel(kind)}</span>
+                    <span className="text-[9px] font-mono-num whitespace-nowrap flex items-center gap-1" dir="ltr">
+                      <span className="font-bold text-[#92400E]">{formatCompactUsd(unitUsd)}</span>
+                      <span className="opacity-70">· {bp.waterCost}/{bp.wheatCost}</span>
                     </span>
                   </div>
                 </button>
@@ -818,8 +913,38 @@ export const GameHud: React.FC<GameHudProps> = ({
 
           <div className="h-7 w-px bg-[#24221C]/20 shrink-0" aria-hidden="true" />
 
-          {/* Tactical & Live Coin Supply Packs */}
+          {/* Diplomacy, Market & Tactical Actions */}
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-diplomacy-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenDiplomacy();
+              }}
+              className="px-2 py-1.5 bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] border border-[#24221C] text-[11px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap"
+              style={{ borderRadius: '5px' }}
+            >
+              <Handshake className="w-3.5 h-3.5 shrink-0" />
+              <span>{dict.diplomacyBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-market-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenMarket();
+              }}
+              className="px-2 py-1.5 bg-[#DCFCE7] hover:bg-[#BBF7D0] text-[#14532D] border border-[#24221C] text-[11px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap"
+              style={{ borderRadius: '5px' }}
+            >
+              <Store className="w-3.5 h-3.5 shrink-0" />
+              <span>{dict.marketBtn}</span>
+            </button>
+
             <button
               type="button"
               tabIndex={-1}
@@ -831,36 +956,26 @@ export const GameHud: React.FC<GameHudProps> = ({
               style={{ borderRadius: '5px' }}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>کل ارتش [A]</span>
+              <span>{dict.selectAllArmy}</span>
             </button>
 
             {hud.mode === 'live' &&
-              COIN_SUPPLY_PACKS.map((pack) => {
-                const shortPack =
-                  pack.id === 'rations'
-                    ? '+آب/گندم'
-                    : pack.id === 'materials'
-                      ? '+چوب/سنگ'
-                      : '+تانک';
-                return (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    tabIndex={-1}
-                    title={`${pack.labelFa} — ${pack.roleHint}`}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onSpendCoinPack(pack.id);
-                    }}
-                    className="px-1.5 py-1.5 bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#24221C] text-[#24221C] text-[11px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap"
-                    style={{ borderRadius: '5px' }}
-                  >
-                    <Coins className="w-3 h-3 text-[#B45309]" />
-                    <span>{shortPack}</span>
-                    <span className="font-mono-num text-[#92400E]">({pack.coinCost}$)</span>
-                  </button>
-                );
-              })}
+              COIN_SUPPLY_PACKS.map((pack) => (
+                <button
+                  key={pack.id}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSpendCoinPack(pack.id);
+                  }}
+                  className="px-1.5 py-1.5 bg-white hover:bg-[#EDE7DA] border border-[#24221C] text-[#24221C] text-[10px] font-bold cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                  style={{ borderRadius: '5px' }}
+                >
+                  <Coins className="w-3 h-3 text-[#B45309]" />
+                  <span>{pack.coinCost}$</span>
+                </button>
+              ))}
           </div>
         </div>
       </div>

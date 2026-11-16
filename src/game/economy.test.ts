@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BASE_COIN_PRICE_USD,
+  DEMO_UNIT_DOLLAR_COSTS,
+  LIVE_UNIT_DOLLAR_COSTS,
   MIN_COIN_PRICE_USD,
   applyCoinPurchase,
   calculateNextCoinPrice,
   calculateUsdCost,
   canAffordBuilding,
+  canAffordUnitFull,
   computeRationEfficiency,
+  convertDepositUsdToGameDollars,
   deductBuildingCost,
+  deductUnitFull,
   spendWalletCoins,
 } from './economy';
 import { WalletProfile } from './types';
@@ -72,3 +77,26 @@ test('water and wheat govern ration efficiency up to 100%', () => {
   const starved = computeRationEfficiency({ water: 0, wheat: 0, wood: 100, stone: 100 }, 10);
   assert.equal(starved, 0.55);
 });
+
+test('Randor Demo and Live unit dollar scales and $1-$1000 deposit 4x conversion', () => {
+  assert.equal(DEMO_UNIT_DOLLAR_COSTS.tank, 25000);
+  assert.equal(DEMO_UNIT_DOLLAR_COSTS.rifle_scout, 1000);
+  assert.equal(DEMO_UNIT_DOLLAR_COSTS.rifle_elite, 5000);
+
+  assert.equal(LIVE_UNIT_DOLLAR_COSTS.tank, 100);
+  assert.equal(LIVE_UNIT_DOLLAR_COSTS.rifle_scout, 5);
+  assert.equal(LIVE_UNIT_DOLLAR_COSTS.rifle_elite, 50);
+
+  assert.equal(convertDepositUsdToGameDollars(10), 40);
+  assert.equal(convertDepositUsdToGameDollars(1), 4);
+  assert.equal(convertDepositUsdToGameDollars(1000), 4000);
+  assert.equal(convertDepositUsdToGameDollars(5000), 4000);
+  assert.equal(convertDepositUsdToGameDollars(0), 0);
+
+  const res = { water: 500, wheat: 500, wood: 500, stone: 500 };
+  assert.equal(canAffordUnitFull(res, 24000, 'tank', 'demo'), false);
+  assert.equal(canAffordUnitFull(res, 25000, 'tank', 'demo'), true);
+  const deducted = deductUnitFull(res, 30000, 'tank', 'demo');
+  assert.equal(deducted.dollars, 5000);
+});
+

@@ -6,15 +6,16 @@ import {
   CoinMarketState,
   CrestId,
   DifficultyLevel,
+  LanguageCode,
   Resources,
   WalletProfile,
   WalletProviderType,
 } from '../game/types';
 import {
-  LIVE_ENTRY_FEE_USDC_RAW,
   PolygonConfigInfo,
   encodeErc20TransferCalldata,
   normalizeTxHash,
+  usdToUsdcRaw,
 } from './polygon';
 import { normalizeWalletAddress, sanitizeUsername } from './security';
 
@@ -34,7 +35,7 @@ export function shortenAddress(address: string): string {
 export function generateDeterministicWalletAddress(username: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  const seed = `${username.trim().toLowerCase()}_realm_rts`;
+  const seed = `${username.trim().toLowerCase()}_randor_rts`;
   for (let i = 0; i < seed.length; i++) {
     h1 ^= seed.charCodeAt(i);
     h1 = Math.imul(h1, 0x01000193);
@@ -96,7 +97,8 @@ export async function connectAndRegisterWallet(
   username: string,
   preferredWallet: 'metamask' | 'trustwallet' = 'metamask',
   manualAddress?: string,
-  selectedCrest?: CrestId
+  selectedCrest?: CrestId,
+  preferredLanguage: LanguageCode = 'fa'
 ): Promise<{ profile: WalletProfile; resources: Resources | null }> {
   const cleanName = sanitizeUsername(username);
   if (cleanName.length < 2) {
@@ -127,7 +129,7 @@ export async function connectAndRegisterWallet(
               : 'metamask';
         }
       } catch {
-        // User canceled browser extension; proceed with deterministic Web3 address tied to selected brand
+        // User canceled extension; fallback to deterministic Web3 address tied to provider choice
       }
     }
   }
@@ -141,7 +143,13 @@ export async function connectAndRegisterWallet(
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: cleanName, walletAddress, providerType, selectedCrest }),
+    body: JSON.stringify({
+      username: cleanName,
+      walletAddress,
+      providerType,
+      selectedCrest,
+      preferredLanguage,
+    }),
   });
 
   if (!res.ok) {
@@ -168,6 +176,22 @@ export async function updateWalletCrest(crestId: CrestId): Promise<WalletProfile
   }
 }
 
+export async function updateWalletLanguage(language: LanguageCode): Promise<WalletProfile | null> {
+  try {
+    const res = await fetch('/api/wallet/language', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile?: WalletProfile };
+    return data.profile ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchPolygonLiveConfig(): Promise<PolygonConfigInfo> {
   const res = await fetch('/api/live/config');
   if (!res.ok) {
@@ -178,13 +202,19 @@ export async function fetchPolygonLiveConfig(): Promise<PolygonConfigInfo> {
       treasuryAddress: '',
       usdcContract: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
       entryFeeUsd: 5.0,
+      minDepositUsd: 1,
+      maxDepositUsd: 1000,
     };
   }
   return (await res.json()) as PolygonConfigInfo;
 }
 
-export async function verifyPolygonLiveEntryTx(txHash: string): Promise<{
+export async function verifyPolygonLiveDepositTx(
+  txHash: string,
+  depositUsd: number
+): Promise<{
   profile: WalletProfile;
+  gameDollarsCredited?: number;
   method?: 'usdc' | 'pol';
 }> {
   const cleanHash = normalizeTxHash(txHash);
@@ -192,30 +222,36 @@ export async function verifyPolygonLiveEntryTx(txHash: string): Promise<{
     throw new Error('هش تراکنش باید ۶۶ کاراکتر و با 0x شروع شود.');
   }
 
-  const res = await fetch('/api/live/verify-polygon-entry', {
+  const res = await fetch('/api/live/deposit', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ txHash: cleanHash }),
+    body: JSON.stringify({ txHash: cleanHash, depositUsd }),
   });
 
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || 'تراکنش ۵ دلاری در شبکه Polygon تایید نشد.');
+    throw new Error(err.error || 'تراکنش واریز در شبکه Polygon تایید نشد.');
   }
 
-  return (await res.json()) as { profile: WalletProfile; method?: 'usdc' | 'pol' };
+  return (await res.json()) as {
+    profile: WalletProfile;
+    gameDollarsCredited?: number;
+    method?: 'usdc' | 'pol';
+  };
 }
 
-export async function payPolygonLiveEntryWithWallet(
+export async function payPolygonLiveDepositWithWallet(
   wallet: WalletProfile,
-  config: PolygonConfigInfo
-): Promise<{ profile: WalletProfile; txHash: string }> {
+  config: PolygonConfigInfo,
+  depositUsd: number
+): Promise<{ profile: WalletProfile; txHash: string; gameDollarsCredited?: number }> {
+  const cleanUsd = Math.max(1, Math.min(1000, Number(depositUsd) || 5));
   const preferred = wallet.providerType === 'trustwallet' ? 'trustwallet' : 'metamask';
   const provider = resolveInjectedProvider(preferred);
   if (!provider) {
     throw new Error(
-      'افزونه MetaMask یا Trust Wallet روی مرورگر نصب نیست. از کیف پول موبایل تراست والت مبلغ ۵ USDC (یا معادل POL) را روی شبکه Polygon واریز و هش تراکنش (TxHash) را ثبت کنید.'
+      `افزونه MetaMask یا Trust Wallet روی مرورگر نصب نیست. مبلغ ${cleanUsd} USDC روی شبکه Polygon واریز و هش تراکنش (TxHash) را ثبت کنید.`
     );
   }
   if (!config.treasuryAddress) {
@@ -242,7 +278,8 @@ export async function payPolygonLiveEntryWithWallet(
     });
   }
 
-  const data = encodeErc20TransferCalldata(config.treasuryAddress, LIVE_ENTRY_FEE_USDC_RAW);
+  const amountRaw = usdToUsdcRaw(cleanUsd);
+  const data = encodeErc20TransferCalldata(config.treasuryAddress, amountRaw);
   const txHash = (await provider.request({
     method: 'eth_sendTransaction',
     params: [
@@ -255,8 +292,26 @@ export async function payPolygonLiveEntryWithWallet(
     ],
   })) as string;
 
-  const verified = await verifyPolygonLiveEntryTx(txHash);
-  return { profile: verified.profile, txHash };
+  const verified = await verifyPolygonLiveDepositTx(txHash, cleanUsd);
+  return {
+    profile: verified.profile,
+    txHash,
+    gameDollarsCredited: verified.gameDollarsCredited,
+  };
+}
+
+export async function verifyPolygonLiveEntryTx(txHash: string): Promise<{
+  profile: WalletProfile;
+  method?: 'usdc' | 'pol';
+}> {
+  return verifyPolygonLiveDepositTx(txHash, 5);
+}
+
+export async function payPolygonLiveEntryWithWallet(
+  wallet: WalletProfile,
+  config: PolygonConfigInfo
+): Promise<{ profile: WalletProfile; txHash: string }> {
+  return payPolygonLiveDepositWithWallet(wallet, config, config.entryFeeUsd || 5);
 }
 
 export async function logoutWalletSession(): Promise<void> {

@@ -1,17 +1,14 @@
 -- ============================================================================
--- Realm Tactics 2D RTS — Hardened Supabase PostgreSQL Schema, RLS & RPCs
+-- Randor 2D RTS — Hardened Supabase PostgreSQL Schema, RLS & RPCs
 -- Security Features:
 --   1. Row Level Security (ENABLE + FORCE RLS) on every table
---   2. Direct anon table access completely denied (USING (false)) so sniffing
---      the publishable key cannot read or write any player's records
---   3. Per-user strict isolation: players can only access their own virtual
---      coin balance, selected crest, wallet & resources via SHA-256 verification
---   4. Anti-SQL-Injection: 100% typed parameterized PL/pgSQL + regex domain checks
---   5. Anti-XSS: strict character whitelist on usernames & crest IDs
---   6. Safe search_path = public, pg_catalog, pg_temp on all SECURITY DEFINER
---      functions using built-in pg_catalog.sha256()
---   7. Explicit DROP FUNCTION IF EXISTS before recreating upgraded RPCs so
---      Supabase PostgREST never suffers PGRST203 overload ambiguity
+--   2. Direct anon table access completely denied (USING (false))
+--   3. Per-user strict isolation via SHA-256 session secret verification
+--   4. Anti-SQL-Injection: 100% typed PL/pgSQL + regex domain checks
+--   5. Anti-XSS: strict character whitelist on usernames, crests & room codes
+--   6. Support for $1-$1000 Live Polygon deposits (4x Game $), 7 languages,
+--      P2P Resource Market listings, and Multiplayer Room persistence
+--   7. Explicit DROP FUNCTION IF EXISTS before recreating upgraded RPCs
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -30,12 +27,18 @@ CREATE TABLE IF NOT EXISTS public.players (
     CONSTRAINT chk_provider_type CHECK (provider_type IN ('metamask', 'trustwallet', 'local-web3')),
   selected_crest TEXT NOT NULL DEFAULT 'crest5'
     CONSTRAINT chk_selected_crest CHECK (selected_crest ~ '^[a-z0-9_]{2,32}$'),
+  preferred_language TEXT NOT NULL DEFAULT 'fa'
+    CONSTRAINT chk_preferred_language CHECK (preferred_language IN ('fa', 'en', 'ru', 'uk', 'zh', 'ja', 'de')),
   coin_balance INTEGER NOT NULL DEFAULT 6
     CONSTRAINT chk_coin_balance_nonneg CHECK (coin_balance >= 0),
+  game_dollars NUMERIC(12, 2) NOT NULL DEFAULT 0.00
+    CONSTRAINT chk_game_dollars_nonneg CHECK (game_dollars >= 0),
   earned_coins INTEGER NOT NULL DEFAULT 0
     CONSTRAINT chk_earned_coins_nonneg CHECK (earned_coins >= 0),
   earned_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00
     CONSTRAINT chk_earned_usd_nonneg CHECK (earned_usd >= 0),
+  total_deposited_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00
+    CONSTRAINT chk_total_deposited_nonneg CHECK (total_deposited_usd >= 0),
   total_usd_spent NUMERIC(12, 2) NOT NULL DEFAULT 0.00
     CONSTRAINT chk_total_usd_nonneg CHECK (total_usd_spent >= 0),
   live_entry_paid BOOLEAN NOT NULL DEFAULT false,
@@ -48,8 +51,11 @@ CREATE TABLE IF NOT EXISTS public.players (
 );
 
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS selected_crest TEXT NOT NULL DEFAULT 'crest5';
+ALTER TABLE public.players ADD COLUMN IF NOT EXISTS preferred_language TEXT NOT NULL DEFAULT 'fa';
+ALTER TABLE public.players ADD COLUMN IF NOT EXISTS game_dollars NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS earned_coins INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS earned_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE public.players ADD COLUMN IF NOT EXISTS total_deposited_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS live_entry_paid BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS polygon_entry_tx_hash TEXT NULL;
 ALTER TABLE public.players ADD COLUMN IF NOT EXISTS live_entry_paid_at TIMESTAMPTZ NULL;
@@ -61,6 +67,10 @@ ALTER TABLE public.players ADD CONSTRAINT chk_provider_type
 ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_selected_crest;
 ALTER TABLE public.players ADD CONSTRAINT chk_selected_crest
   CHECK (selected_crest ~ '^[a-z0-9_]{2,32}$');
+
+ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_preferred_language;
+ALTER TABLE public.players ADD CONSTRAINT chk_preferred_language
+  CHECK (preferred_language IN ('fa', 'en', 'ru', 'uk', 'zh', 'ja', 'de'));
 
 ALTER TABLE public.players DROP CONSTRAINT IF EXISTS chk_polygon_tx_hash;
 ALTER TABLE public.players ADD CONSTRAINT chk_polygon_tx_hash
@@ -79,37 +89,25 @@ CREATE TABLE IF NOT EXISTS public.player_resources (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-ALTER TABLE public.player_resources ALTER COLUMN water SET DEFAULT 280;
-ALTER TABLE public.player_resources ALTER COLUMN wheat SET DEFAULT 280;
-ALTER TABLE public.player_resources ALTER COLUMN wood SET DEFAULT 340;
-ALTER TABLE public.player_resources ALTER COLUMN stone SET DEFAULT 280;
-
 CREATE TABLE IF NOT EXISTS public.coin_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   player_id UUID NOT NULL REFERENCES public.players(id) ON DELETE CASCADE,
   tx_type TEXT NOT NULL DEFAULT 'purchase'
-    CONSTRAINT chk_tx_type CHECK (tx_type IN ('purchase', 'earned_reward', 'live_entry')),
+    CONSTRAINT chk_tx_type CHECK (tx_type IN ('purchase', 'earned_reward', 'live_entry', 'live_deposit')),
   coins_bought INTEGER NOT NULL CONSTRAINT chk_coins_pos CHECK (coins_bought >= 0 AND coins_bought <= 100000),
-  price_per_coin_usd NUMERIC(6, 2) NOT NULL CONSTRAINT chk_price_bounds CHECK (price_per_coin_usd >= 0.00 AND price_per_coin_usd <= 5.00),
+  price_per_coin_usd NUMERIC(6, 2) NOT NULL CONSTRAINT chk_price_bounds CHECK (price_per_coin_usd >= 0.00 AND price_per_coin_usd <= 10.00),
   total_usd NUMERIC(12, 2) NOT NULL CONSTRAINT chk_tx_usd_nonneg CHECK (total_usd >= 0),
   chain_tx_hash TEXT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-ALTER TABLE public.coin_transactions ADD COLUMN IF NOT EXISTS tx_type TEXT NOT NULL DEFAULT 'purchase';
-ALTER TABLE public.coin_transactions ADD COLUMN IF NOT EXISTS chain_tx_hash TEXT NULL;
-
 ALTER TABLE public.coin_transactions DROP CONSTRAINT IF EXISTS chk_tx_type;
 ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_tx_type
-  CHECK (tx_type IN ('purchase', 'earned_reward', 'live_entry'));
-
-ALTER TABLE public.coin_transactions DROP CONSTRAINT IF EXISTS chk_coins_pos;
-ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_coins_pos
-  CHECK (coins_bought >= 0 AND coins_bought <= 100000);
+  CHECK (tx_type IN ('purchase', 'earned_reward', 'live_entry', 'live_deposit'));
 
 ALTER TABLE public.coin_transactions DROP CONSTRAINT IF EXISTS chk_price_bounds;
 ALTER TABLE public.coin_transactions ADD CONSTRAINT chk_price_bounds
-  CHECK (price_per_coin_usd >= 0.00 AND price_per_coin_usd <= 5.00);
+  CHECK (price_per_coin_usd >= 0.00 AND price_per_coin_usd <= 10.00);
 
 CREATE TABLE IF NOT EXISTS public.match_saves (
   player_id UUID PRIMARY KEY REFERENCES public.players(id) ON DELETE CASCADE,
@@ -124,23 +122,41 @@ CREATE TABLE IF NOT EXISTS public.match_saves (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-ALTER TABLE public.match_saves ADD COLUMN IF NOT EXISTS last_map_seed BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE public.match_saves ADD COLUMN IF NOT EXISTS last_difficulty TEXT NOT NULL DEFAULT 'hard';
-ALTER TABLE public.match_saves ADD COLUMN IF NOT EXISTS last_enemy_count INTEGER NOT NULL DEFAULT 3;
+CREATE TABLE IF NOT EXISTS public.p2p_market_listings (
+  id TEXT PRIMARY KEY,
+  seller_name TEXT NOT NULL
+    CONSTRAINT chk_seller_name_len CHECK (char_length(seller_name) BETWEEN 2 AND 24)
+    CONSTRAINT chk_seller_name_safe CHECK (seller_name !~ '[<>"''`&/\\;]'),
+  seller_wallet TEXT NOT NULL,
+  room_code TEXT NULL,
+  resource_kind TEXT NOT NULL
+    CONSTRAINT chk_resource_kind CHECK (resource_kind IN ('water', 'wheat', 'wood', 'stone')),
+  quantity INTEGER NOT NULL CONSTRAINT chk_listing_qty CHECK (quantity BETWEEN 1 AND 10000),
+  price_dollars NUMERIC(12, 2) NOT NULL CONSTRAINT chk_listing_price CHECK (price_dollars > 0 AND price_dollars <= 10000000),
+  game_mode TEXT NOT NULL DEFAULT 'demo' CONSTRAINT chk_listing_mode CHECK (game_mode IN ('demo', 'live')),
+  status TEXT NOT NULL DEFAULT 'open' CONSTRAINT chk_listing_status CHECK (status IN ('open', 'filled', 'cancelled')),
+  buyer_wallet TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
-ALTER TABLE public.match_saves DROP CONSTRAINT IF EXISTS chk_map_seed_nonneg;
-ALTER TABLE public.match_saves ADD CONSTRAINT chk_map_seed_nonneg CHECK (last_map_seed >= 0);
-
-ALTER TABLE public.match_saves DROP CONSTRAINT IF EXISTS chk_difficulty_valid;
-ALTER TABLE public.match_saves ADD CONSTRAINT chk_difficulty_valid
-  CHECK (last_difficulty IN ('normal', 'hard', 'brutal'));
-
-ALTER TABLE public.match_saves DROP CONSTRAINT IF EXISTS chk_enemy_count_valid;
-ALTER TABLE public.match_saves ADD CONSTRAINT chk_enemy_count_valid
-  CHECK (last_enemy_count BETWEEN 1 AND 12);
+CREATE TABLE IF NOT EXISTS public.multiplayer_rooms (
+  room_code TEXT PRIMARY KEY CONSTRAINT chk_room_code CHECK (room_code ~ '^[A-Z0-9]{4,12}$'),
+  host_name TEXT NOT NULL,
+  game_mode TEXT NOT NULL DEFAULT 'demo' CONSTRAINT chk_room_mode CHECK (game_mode IN ('demo', 'live')),
+  difficulty TEXT NOT NULL DEFAULT 'hard' CONSTRAINT chk_room_diff CHECK (difficulty IN ('normal', 'hard', 'brutal')),
+  enemy_count INTEGER NOT NULL DEFAULT 3 CONSTRAINT chk_room_enemies CHECK (enemy_count BETWEEN 1 AND 12),
+  status TEXT NOT NULL DEFAULT 'lobby' CONSTRAINT chk_room_status CHECK (status IN ('lobby', 'playing', 'gameover')),
+  player_count INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE INDEX IF NOT EXISTS idx_coin_tx_player_created
   ON public.coin_transactions(player_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_p2p_listings_open
+  ON public.p2p_market_listings(status, created_at DESC);
 
 -- ----------------------------------------------------------------------------
 -- 2. Strict Row Level Security (RLS) & Privilege Revocation
@@ -158,80 +174,53 @@ ALTER TABLE public.coin_transactions FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.match_saves ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.match_saves FORCE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.players, public.player_resources, public.coin_transactions, public.match_saves FROM anon, public;
+ALTER TABLE public.p2p_market_listings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.p2p_market_listings FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE public.multiplayer_rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.multiplayer_rooms FORCE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  public.players,
+  public.player_resources,
+  public.coin_transactions,
+  public.match_saves,
+  public.p2p_market_listings,
+  public.multiplayer_rooms
+FROM anon, public;
 
 DROP POLICY IF EXISTS players_deny_anon ON public.players;
 DROP POLICY IF EXISTS players_own_select ON public.players;
 DROP POLICY IF EXISTS players_own_update ON public.players;
-
 DROP POLICY IF EXISTS resources_deny_anon ON public.player_resources;
 DROP POLICY IF EXISTS resources_own_all ON public.player_resources;
-
 DROP POLICY IF EXISTS tx_deny_anon ON public.coin_transactions;
 DROP POLICY IF EXISTS tx_own_select ON public.coin_transactions;
-
 DROP POLICY IF EXISTS saves_deny_anon ON public.match_saves;
 DROP POLICY IF EXISTS saves_own_all ON public.match_saves;
+DROP POLICY IF EXISTS market_deny_anon ON public.p2p_market_listings;
+DROP POLICY IF EXISTS rooms_deny_anon ON public.multiplayer_rooms;
 
-CREATE POLICY players_deny_anon ON public.players
-  AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY players_deny_anon ON public.players AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY resources_deny_anon ON public.player_resources AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY tx_deny_anon ON public.coin_transactions AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY saves_deny_anon ON public.match_saves AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY market_deny_anon ON public.p2p_market_listings AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY rooms_deny_anon ON public.multiplayer_rooms AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
 
-CREATE POLICY resources_deny_anon ON public.player_resources
-  AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY players_own_select ON public.players FOR SELECT TO authenticated USING (auth.uid() = auth_user_id);
+CREATE POLICY players_own_update ON public.players FOR UPDATE TO authenticated USING (auth.uid() = auth_user_id) WITH CHECK (auth.uid() = auth_user_id);
 
-CREATE POLICY tx_deny_anon ON public.coin_transactions
-  AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY resources_own_all ON public.player_resources FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.players p WHERE p.id = player_resources.player_id AND p.auth_user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.players p WHERE p.id = player_resources.player_id AND p.auth_user_id = auth.uid()));
 
-CREATE POLICY saves_deny_anon ON public.match_saves
-  AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false);
+CREATE POLICY tx_own_select ON public.coin_transactions FOR SELECT TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.players p WHERE p.id = coin_transactions.player_id AND p.auth_user_id = auth.uid()));
 
-CREATE POLICY players_own_select ON public.players
-  FOR SELECT TO authenticated
-  USING (auth.uid() = auth_user_id);
-
-CREATE POLICY players_own_update ON public.players
-  FOR UPDATE TO authenticated
-  USING (auth.uid() = auth_user_id)
-  WITH CHECK (auth.uid() = auth_user_id);
-
-CREATE POLICY resources_own_all ON public.player_resources
-  FOR ALL TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.players p
-      WHERE p.id = player_resources.player_id AND p.auth_user_id = auth.uid()
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.players p
-      WHERE p.id = player_resources.player_id AND p.auth_user_id = auth.uid()
-    )
-  );
-
-CREATE POLICY tx_own_select ON public.coin_transactions
-  FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.players p
-      WHERE p.id = coin_transactions.player_id AND p.auth_user_id = auth.uid()
-    )
-  );
-
-CREATE POLICY saves_own_all ON public.match_saves
-  FOR ALL TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.players p
-      WHERE p.id = match_saves.player_id AND p.auth_user_id = auth.uid()
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.players p
-      WHERE p.id = match_saves.player_id AND p.auth_user_id = auth.uid()
-    )
-  );
+CREATE POLICY saves_own_all ON public.match_saves FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.players p WHERE p.id = match_saves.player_id AND p.auth_user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.players p WHERE p.id = match_saves.player_id AND p.auth_user_id = auth.uid()));
 
 -- ----------------------------------------------------------------------------
 -- 3. Internal Helper: Native PostgreSQL SHA-256 Session Secret Hashing
@@ -255,12 +244,15 @@ REVOKE ALL ON FUNCTION public._rts_hash_secret(TEXT) FROM PUBLIC, anon, authenti
 
 DROP FUNCTION IF EXISTS public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.rts_update_crest(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rts_update_language(TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.rts_deposit_live_usd(TEXT, TEXT, NUMERIC, TEXT);
 DROP FUNCTION IF EXISTS public.rts_sync_resources(TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, TEXT);
 DROP FUNCTION IF EXISTS public.rts_sync_resources(TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, BIGINT, TEXT, INTEGER);
 
 -- ----------------------------------------------------------------------------
--- 5. Hardened SECURITY DEFINER RPCs (Only caller's own data returned)
+-- 5. Hardened SECURITY DEFINER RPCs
 -- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.rts_get_my_state(
@@ -320,9 +312,12 @@ BEGIN
     'walletAddress', v_player.wallet_address,
     'providerType', v_player.provider_type,
     'selectedCrest', COALESCE(v_player.selected_crest, 'crest5'),
+    'preferredLanguage', COALESCE(v_player.preferred_language, 'fa'),
     'coinBalance', v_player.coin_balance,
+    'gameDollars', COALESCE(v_player.game_dollars, 0)::float8,
     'earnedCoins', v_player.earned_coins,
     'earnedUsd', v_player.earned_usd::float8,
+    'totalDepositedUsd', COALESCE(v_player.total_deposited_usd, 0)::float8,
     'totalUsdSpent', v_player.total_usd_spent::float8,
     'liveEntryPaid', v_player.live_entry_paid,
     'liveEntryTxHash', v_player.polygon_entry_tx_hash,
@@ -343,7 +338,8 @@ CREATE OR REPLACE FUNCTION public.rts_register_wallet(
   p_wallet_address TEXT,
   p_provider_type TEXT,
   p_session_secret TEXT,
-  p_selected_crest TEXT DEFAULT 'crest5'
+  p_selected_crest TEXT DEFAULT 'crest5',
+  p_preferred_language TEXT DEFAULT 'fa'
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -355,6 +351,7 @@ DECLARE
   v_username TEXT;
   v_provider TEXT;
   v_crest TEXT;
+  v_lang TEXT;
   v_secret_hash TEXT;
   v_player public.players%ROWTYPE;
 BEGIN
@@ -378,6 +375,11 @@ BEGIN
     ELSE 'crest5'
   END;
 
+  v_lang := CASE
+    WHEN p_preferred_language IN ('fa', 'en', 'ru', 'uk', 'zh', 'ja', 'de') THEN p_preferred_language
+    ELSE 'fa'
+  END;
+
   IF p_session_secret IS NULL OR char_length(p_session_secret) < 32 THEN
     RAISE EXCEPTION 'INVALID_SESSION_SECRET';
   END IF;
@@ -393,16 +395,17 @@ BEGIN
     SET username = v_username,
         provider_type = v_provider,
         selected_crest = v_crest,
+        preferred_language = v_lang,
         updated_at = now()
     WHERE id = v_player.id;
   ELSE
     INSERT INTO public.players (
-      wallet_address, username, provider_type, selected_crest,
-      coin_balance, earned_coins, earned_usd, total_usd_spent, session_secret_hash
+      wallet_address, username, provider_type, selected_crest, preferred_language,
+      coin_balance, game_dollars, earned_coins, earned_usd, total_deposited_usd, total_usd_spent, session_secret_hash
     )
     VALUES (
-      v_wallet, v_username, v_provider, v_crest,
-      6, 0, 0.00, 0.00, v_secret_hash
+      v_wallet, v_username, v_provider, v_crest, v_lang,
+      6, 0.00, 0, 0.00, 0.00, 0.00, v_secret_hash
     )
     RETURNING * INTO v_player;
 
@@ -432,7 +435,6 @@ AS $$
 DECLARE
   v_wallet TEXT;
   v_secret_hash TEXT;
-  v_crest TEXT;
   v_player public.players%ROWTYPE;
 BEGIN
   v_wallet := lower(trim(p_wallet_address));
@@ -441,7 +443,6 @@ BEGIN
   IF p_selected_crest IS NULL OR p_selected_crest !~ '^[a-z0-9_]{2,32}$' THEN
     RAISE EXCEPTION 'INVALID_CREST_ID';
   END IF;
-  v_crest := p_selected_crest;
 
   SELECT * INTO v_player
   FROM public.players
@@ -453,9 +454,121 @@ BEGIN
   END IF;
 
   UPDATE public.players
-  SET selected_crest = v_crest,
+  SET selected_crest = p_selected_crest,
       updated_at = now()
   WHERE id = v_player.id;
+
+  RETURN public.rts_get_my_state(v_wallet, p_session_secret);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rts_update_language(
+  p_wallet_address TEXT,
+  p_session_secret TEXT,
+  p_language TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_wallet TEXT;
+  v_secret_hash TEXT;
+  v_player public.players%ROWTYPE;
+BEGIN
+  v_wallet := lower(trim(p_wallet_address));
+  v_secret_hash := public._rts_hash_secret(p_session_secret);
+
+  IF p_language NOT IN ('fa', 'en', 'ru', 'uk', 'zh', 'ja', 'de') THEN
+    RAISE EXCEPTION 'INVALID_LANGUAGE';
+  END IF;
+
+  SELECT * INTO v_player
+  FROM public.players
+  WHERE wallet_address = v_wallet AND session_secret_hash = v_secret_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'UNAUTHORIZED_OR_NOT_FOUND';
+  END IF;
+
+  UPDATE public.players
+  SET preferred_language = p_language,
+      updated_at = now()
+  WHERE id = v_player.id;
+
+  RETURN public.rts_get_my_state(v_wallet, p_session_secret);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.rts_deposit_live_usd(
+  p_wallet_address TEXT,
+  p_session_secret TEXT,
+  p_deposit_usd NUMERIC,
+  p_tx_hash TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_wallet TEXT;
+  v_secret_hash TEXT;
+  v_tx_hash TEXT;
+  v_player public.players%ROWTYPE;
+  v_game_dollars NUMERIC(12, 2);
+  v_coins INTEGER;
+BEGIN
+  v_wallet := lower(trim(p_wallet_address));
+  v_secret_hash := public._rts_hash_secret(p_session_secret);
+  v_tx_hash := lower(trim(p_tx_hash));
+
+  IF p_deposit_usd IS NULL OR p_deposit_usd < 1 OR p_deposit_usd > 1000 THEN
+    RAISE EXCEPTION 'INVALID_DEPOSIT_RANGE';
+  END IF;
+  IF v_tx_hash !~ '^0x[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'INVALID_POLYGON_TX_HASH';
+  END IF;
+
+  SELECT * INTO v_player
+  FROM public.players
+  WHERE wallet_address = v_wallet AND session_secret_hash = v_secret_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'UNAUTHORIZED_OR_NOT_FOUND';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.coin_transactions WHERE chain_tx_hash = v_tx_hash
+  ) OR EXISTS (
+    SELECT 1 FROM public.players WHERE polygon_entry_tx_hash = v_tx_hash AND id <> v_player.id
+  ) THEN
+    RAISE EXCEPTION 'TX_HASH_ALREADY_USED';
+  END IF;
+
+  -- $10 deposit => 20 coins base -> 2x inside game => $40 Game Dollars
+  v_game_dollars := round((p_deposit_usd * 4)::numeric, 2);
+  v_coins := GREATEST(1, round((p_deposit_usd * 2)::numeric)::integer);
+
+  UPDATE public.players
+  SET live_entry_paid = true,
+      polygon_entry_tx_hash = COALESCE(polygon_entry_tx_hash, v_tx_hash),
+      live_entry_paid_at = COALESCE(live_entry_paid_at, now()),
+      game_dollars = game_dollars + v_game_dollars,
+      total_deposited_usd = total_deposited_usd + round(p_deposit_usd::numeric, 2),
+      coin_balance = coin_balance + v_coins,
+      updated_at = now()
+  WHERE id = v_player.id;
+
+  INSERT INTO public.coin_transactions (
+    player_id, tx_type, coins_bought, price_per_coin_usd, total_usd, chain_tx_hash
+  )
+  VALUES (
+    v_player.id, 'live_deposit', v_coins, 0.50, round(p_deposit_usd::numeric, 2), v_tx_hash
+  );
 
   RETURN public.rts_get_my_state(v_wallet, p_session_secret);
 END;
@@ -554,6 +667,7 @@ BEGIN
   SET coin_balance = coin_balance + p_coins_earned,
       earned_coins = earned_coins + p_coins_earned,
       earned_usd = earned_usd + v_earned_usd,
+      game_dollars = game_dollars + v_earned_usd,
       updated_at = now()
   WHERE id = v_player.id;
 
@@ -714,53 +828,16 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_catalog, pg_temp
 AS $$
-DECLARE
-  v_wallet TEXT;
-  v_secret_hash TEXT;
-  v_tx_hash TEXT;
-  v_player public.players%ROWTYPE;
 BEGIN
-  v_wallet := lower(trim(p_wallet_address));
-  v_secret_hash := public._rts_hash_secret(p_session_secret);
-  v_tx_hash := lower(trim(p_tx_hash));
-
-  IF v_tx_hash !~ '^0x[a-f0-9]{64}$' THEN
-    RAISE EXCEPTION 'INVALID_POLYGON_TX_HASH';
-  END IF;
-
-  SELECT * INTO v_player
-  FROM public.players
-  WHERE wallet_address = v_wallet AND session_secret_hash = v_secret_hash
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'UNAUTHORIZED_OR_NOT_FOUND';
-  END IF;
-
-  IF EXISTS (
-    SELECT 1 FROM public.players
-    WHERE polygon_entry_tx_hash = v_tx_hash AND id <> v_player.id
-  ) THEN
-    RAISE EXCEPTION 'TX_HASH_ALREADY_USED';
-  END IF;
-
-  UPDATE public.players
-  SET live_entry_paid = true,
-      polygon_entry_tx_hash = v_tx_hash,
-      live_entry_paid_at = now(),
-      updated_at = now()
-  WHERE id = v_player.id;
-
-  INSERT INTO public.coin_transactions (player_id, tx_type, coins_bought, price_per_coin_usd, total_usd, chain_tx_hash)
-  VALUES (v_player.id, 'live_entry', 0, 5.00, 5.00, v_tx_hash);
-
-  RETURN public.rts_get_my_state(v_wallet, p_session_secret);
+  RETURN public.rts_deposit_live_usd(p_wallet_address, p_session_secret, 5.00, p_tx_hash);
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rts_register_wallet(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_update_crest(TEXT, TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rts_update_language(TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_get_my_state(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rts_deposit_live_usd(TEXT, TEXT, NUMERIC, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_buy_coins(TEXT, TEXT, INTEGER, NUMERIC) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_earn_live_coins(TEXT, TEXT, INTEGER) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.rts_spend_coins(TEXT, TEXT, INTEGER) TO anon, authenticated;

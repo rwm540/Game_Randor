@@ -2,14 +2,119 @@ import {
   BuildingKind,
   CoinMarketState,
   CoinPurchaseRecord,
+  GameMode,
+  ResourceNodeKind,
   Resources,
   UnitKind,
   WalletProfile,
 } from './types';
 
+export const COIN_ICON_SRC = '/assets/aistudio/bronze-coin-dollar-icon_ec1c6843.svg';
 export const BASE_COIN_PRICE_USD = 0.5;
 export const MIN_COIN_PRICE_USD = 0.25;
 export const MAX_COIN_PRICE_USD = 0.5;
+export const MIN_LIVE_DEPOSIT_USD = 1;
+export const MAX_LIVE_DEPOSIT_USD = 1000;
+
+/**
+ * Demo mode high-scale dollar pricing:
+ * - Heavy Tank: $25,000
+ * - Infantry units: $1,000 to $5,000
+ */
+export const DEMO_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
+  rifle_scout: 1000,
+  rifle_square: 2000,
+  rifle_diamond: 3500,
+  rifle_elite: 5000,
+  tank: 25000,
+};
+
+/**
+ * Live mode low-scale real-money dollar pricing (matches $1–$1,000 deposit scale):
+ * - Heavy Tank: $100
+ * - Infantry units: $5 to $50
+ */
+export const LIVE_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
+  rifle_scout: 5,
+  rifle_square: 15,
+  rifle_diamond: 30,
+  rifle_elite: 50,
+  tank: 100,
+};
+
+export function getUnitDollarCost(kind: UnitKind, mode: GameMode): number {
+  return mode === 'demo' ? DEMO_UNIT_DOLLAR_COSTS[kind] : LIVE_UNIT_DOLLAR_COSTS[kind];
+}
+
+/**
+ * Converts a real USD Polygon deposit ($1 to $1,000) into in-game dollars.
+ * Formula: base coin value is $0.50 (so $10 = 20 coins), doubled in-game => 4x USD.
+ * Example: $10 deposit => $40 Game $.
+ */
+export function convertDepositUsdToGameDollars(depositUsd: number): number {
+  if (!Number.isFinite(depositUsd) || depositUsd <= 0) return 0;
+  const clamped = Math.max(MIN_LIVE_DEPOSIT_USD, Math.min(MAX_LIVE_DEPOSIT_USD, depositUsd));
+  return Math.round(clamped * 4 * 100) / 100;
+}
+
+export function formatGameDollars(amount: number, mode: GameMode = 'demo'): string {
+  const val = Math.max(0, amount);
+  if (mode === 'demo' || val >= 100) {
+    return `$${Math.round(val).toLocaleString('en-US')}`;
+  }
+  return `$${val.toFixed(2)}`;
+}
+
+export interface ResourceMarketPrice {
+  buyPerUnit: number;
+  sellPerUnit: number;
+}
+
+export function getSystemResourcePrices(
+  mode: GameMode,
+  tickSeed = 0
+): Record<ResourceNodeKind, ResourceMarketPrice> {
+  const waveA = Math.sin(tickSeed * 0.8 + 0.4) * 0.14;
+  const waveB = Math.cos(tickSeed * 1.15) * 0.14;
+  if (mode === 'demo') {
+    return {
+      water: {
+        buyPerUnit: Math.round(32 * (1 + waveA)),
+        sellPerUnit: Math.round(22 * (1 + waveA)),
+      },
+      wheat: {
+        buyPerUnit: Math.round(36 * (1 - waveB)),
+        sellPerUnit: Math.round(25 * (1 - waveB)),
+      },
+      wood: {
+        buyPerUnit: Math.round(44 * (1 + waveB)),
+        sellPerUnit: Math.round(30 * (1 + waveB)),
+      },
+      stone: {
+        buyPerUnit: Math.round(52 * (1 - waveA)),
+        sellPerUnit: Math.round(36 * (1 - waveA)),
+      },
+    };
+  }
+  return {
+    water: {
+      buyPerUnit: Number((0.18 * (1 + waveA)).toFixed(2)),
+      sellPerUnit: Number((0.12 * (1 + waveA)).toFixed(2)),
+    },
+    wheat: {
+      buyPerUnit: Number((0.20 * (1 - waveB)).toFixed(2)),
+      sellPerUnit: Number((0.14 * (1 - waveB)).toFixed(2)),
+    },
+    wood: {
+      buyPerUnit: Number((0.24 * (1 + waveB)).toFixed(2)),
+      sellPerUnit: Number((0.17 * (1 + waveB)).toFixed(2)),
+    },
+    stone: {
+      buyPerUnit: Number((0.28 * (1 - waveA)).toFixed(2)),
+      sellPerUnit: Number((0.20 * (1 - waveA)).toFixed(2)),
+    },
+  };
+}
 
 export interface BuildingBlueprint {
   kind: BuildingKind;
@@ -285,6 +390,15 @@ export function canAffordUnit(resources: Resources, kind: UnitKind): boolean {
   );
 }
 
+export function canAffordUnitFull(
+  resources: Resources,
+  dollars: number,
+  kind: UnitKind,
+  mode: GameMode
+): boolean {
+  return canAffordUnit(resources, kind) && dollars >= getUnitDollarCost(kind, mode);
+}
+
 export function deductUnitCost(resources: Resources, kind: UnitKind): Resources {
   const bp = UNIT_BLUEPRINTS[kind];
   return {
@@ -295,10 +409,19 @@ export function deductUnitCost(resources: Resources, kind: UnitKind): Resources 
   };
 }
 
-/**
- * Computes ration efficiency (0.55..1.0) from Water and Wheat stores relative to active army size.
- * High water + wheat yields 100% tactical arc cohesion & combat readiness.
- */
+export function deductUnitFull(
+  resources: Resources,
+  dollars: number,
+  kind: UnitKind,
+  mode: GameMode
+): { resources: Resources; dollars: number } {
+  const costUsd = getUnitDollarCost(kind, mode);
+  return {
+    resources: deductUnitCost(resources, kind),
+    dollars: Math.max(0, Math.round((dollars - costUsd) * 100) / 100),
+  };
+}
+
 export function computeRationEfficiency(resources: Resources, unitCount: number): number {
   const requiredBuffer = Math.max(20, unitCount * 5);
   const waterRatio = Math.min(1, resources.water / requiredBuffer);
@@ -307,10 +430,6 @@ export function computeRationEfficiency(resources: Resources, unitCount: number)
   return Number((0.55 + combined * 0.45).toFixed(2));
 }
 
-/**
- * Calculates the fluctuating coin price. Base price is $0.50, and market dips
- * can discount it down to $0.25 (cheaper for players).
- */
 export function calculateNextCoinPrice(
   currentPrice: number,
   tickSeed: number

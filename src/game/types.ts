@@ -1,3 +1,5 @@
+export type LanguageCode = 'fa' | 'en' | 'ru' | 'uk' | 'zh' | 'ja' | 'de';
+
 export type EnemyFaction =
   | 'enemy_1'
   | 'enemy_2'
@@ -13,8 +15,30 @@ export type EnemyFaction =
   | 'enemy_12';
 
 export type Faction = 'player' | EnemyFaction;
-export type TensionPhase = 'breathing' | 'skirmish' | 'intense' | 'total_war';
+export type TensionPhase = 'skirmish' | 'intense' | 'total_war';
 export type DifficultyLevel = 'normal' | 'hard' | 'brutal';
+export type AiDoctrine = 'rush' | 'turtle' | 'boom' | 'raider' | 'diplomat';
+export type AiBuildStyle =
+  | 'industrial_sprawl'
+  | 'agri_ring'
+  | 'forward_barracks'
+  | 'fortress_cluster'
+  | 'twin_outpost';
+
+export interface AiBuildPlan {
+  style: AiBuildStyle;
+  expansionAngle: number;
+  targetFarms: number;
+  targetQuarries: number;
+  targetHouses: number;
+  targetApartments: number;
+  targetBarracks: number;
+  preferredInfantry: UnitKind;
+  minStrikeUnits: number;
+  garrisonKeep: number;
+  tankTargetRatio: number;
+}
+export type PactKind = 'peace_timed' | 'alliance_permanent';
 
 export type CrestId =
   | 'crest0'
@@ -210,13 +234,67 @@ export interface FloatingPopup {
   maxLife: number;
 }
 
+export interface DiplomaticPact {
+  id: string;
+  factionA: Faction;
+  factionB: Faction;
+  kind: PactKind;
+  remainingSeconds: number;
+  totalSeconds: number;
+  signedAtElapsed: number;
+}
+
+export interface DiplomacyOfferTerms {
+  peaceCostPerMinResources: Resources;
+  peaceCostPerMinDollars: number;
+  allianceResources: Resources;
+  allianceDollars: number;
+  acceptanceBias: number;
+}
+
+export interface MarketListing {
+  id: string;
+  sellerName: string;
+  sellerWallet: string;
+  sellerFaction?: Faction;
+  roomCode?: string | null;
+  resource: ResourceNodeKind;
+  quantity: number;
+  priceDollars: number;
+  mode: GameMode;
+  createdAt: string;
+}
+
+export interface MultiplayerPlayerSlot {
+  clientId: string;
+  username: string;
+  crestId: CrestId;
+  faction: Faction;
+  isHost: boolean;
+  connected: boolean;
+  walletAddress?: string | null;
+}
+
+export interface MultiplayerRoomSummary {
+  roomCode: string;
+  mode: GameMode;
+  difficulty: DifficultyLevel;
+  enemyCount: number;
+  status: 'lobby' | 'playing' | 'gameover';
+  players: MultiplayerPlayerSlot[];
+  maxPlayers: number;
+  createdAt: string;
+}
+
 export interface EnemyCastleStatus {
   faction: EnemyFaction;
   labelFa: string;
   color: string;
   crestId: CrestId;
+  doctrine: AiDoctrine;
   hp: number;
   maxHp: number;
+  isHuman?: boolean;
 }
 
 export interface MatchStats {
@@ -258,9 +336,17 @@ export interface RtsMatchState {
   phase: GamePhase;
   outcome: GameOutcome;
   activeEnemyFactions: EnemyFaction[];
+  humanControlledFactions: Faction[];
+  controlledFaction: Faction;
+  roomCode: string | null;
+  factionNames: Partial<Record<Faction, string>>;
   factionResources: Record<Faction, Resources>;
+  factionDollars: Record<Faction, number>;
   factionPopCap: Record<Faction, number>;
   factionRationEfficiency: Record<Faction, number>;
+  aiDoctrines: Record<EnemyFaction, AiDoctrine>;
+  pacts: DiplomaticPact[];
+  diplomacyTerms: Record<EnemyFaction, DiplomacyOfferTerms>;
   buildings: Building[];
   units: Unit[];
   trees: TreeProp[];
@@ -279,6 +365,9 @@ export interface RtsMatchState {
   pendingLiveCoinsToCredit: number;
   aiTickTimers: Record<EnemyFaction, number>;
   aiWaveCounts: Record<EnemyFaction, number>;
+  aiDiscoveredFactions?: Record<EnemyFaction, Faction[]>;
+  aiSearchSectors?: Record<EnemyFaction, number>;
+  aiBuildPlans?: Record<EnemyFaction, AiBuildPlan>;
   stats: MatchStats;
   nextIdCounter: number;
   lastEventMessage: string;
@@ -287,7 +376,7 @@ export interface RtsMatchState {
 
 export interface CoinPurchaseRecord {
   id: string;
-  txType?: 'purchase' | 'earned_reward' | 'live_entry';
+  txType?: 'purchase' | 'earned_reward' | 'live_entry' | 'live_deposit';
   coinsBought: number;
   pricePerCoinUsd: number;
   totalUsd: number;
@@ -300,9 +389,12 @@ export interface WalletProfile {
   walletAddress: string;
   providerType: WalletProviderType;
   selectedCrest?: CrestId;
+  preferredLanguage?: LanguageCode;
   coinBalance: number;
+  gameDollars?: number;
   earnedCoins?: number;
   earnedUsd?: number;
+  totalDepositedUsd?: number;
   totalUsdSpent: number;
   liveEntryPaid: boolean;
   liveEntryTxHash?: string | null;

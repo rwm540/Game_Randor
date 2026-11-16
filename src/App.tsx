@@ -4,6 +4,7 @@ import {
   HudSnapshot,
   buildHudSnapshot,
 } from './components/BattlefieldCanvas';
+import { DiplomacyMarketModal } from './components/DiplomacyMarketModal';
 import { GameHud } from './components/GameHud';
 import { GameOverModal, PauseModal, WalletModal } from './components/Modals';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -14,12 +15,15 @@ import { COIN_SUPPLY_PACKS } from './game/economy';
 import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  breakDiplomacyPact,
   clampEnemyCount,
   createInitialMatchState,
   deployCoinSupplyDrop,
   getFactionLayout,
   queueUnitTraining,
   rollRandomLiveEnemyCount,
+  signDiplomacyPact,
+  tradeWithSystemMarket,
 } from './game/rtsEngine';
 import { CrestAtlas, SpriteAtlas, loadCrestAtlas, loadSpriteAtlas } from './game/sprites';
 import { generateRandomMapSeed } from './game/terrain';
@@ -28,12 +32,33 @@ import {
   CoinMarketState,
   CrestId,
   DifficultyLevel,
+  Faction,
   GameMode,
   GamePhase,
+  LanguageCode,
+  MarketListing,
+  MultiplayerRoomSummary,
+  PactKind,
+  ResourceNodeKind,
   RtsMatchState,
   UnitKind,
   WalletProfile,
 } from './game/types';
+import {
+  DEFAULT_LANGUAGE,
+  getLanguageDir,
+  isValidLanguage,
+} from './i18n/translations';
+import {
+  RandorMultiplayerClient,
+  applyServerSnapshotToState,
+  buildMatchStateFromInit,
+  buyP2PListing,
+  cancelP2PListing,
+  createP2PListing,
+  fetchOpenMultiplayerRooms,
+  fetchP2PListings,
+} from './utils/multiplayer';
 import { PolygonConfigInfo } from './utils/polygon';
 import {
   connectAndRegisterWallet,
@@ -43,13 +68,27 @@ import {
   fetchCoinMarket,
   fetchPolygonLiveConfig,
   logoutWalletSession,
-  payPolygonLiveEntryWithWallet,
+  payPolygonLiveDepositWithWallet,
   purchaseWalletCoins,
   spendCoinsForSupply,
   syncPlayerResourcesToServer,
   updateWalletCrest,
-  verifyPolygonLiveEntryTx,
+  updateWalletLanguage,
+  verifyPolygonLiveDepositTx,
 } from './utils/wallet';
+
+const LANG_STORAGE_KEY = 'randor_lang';
+
+function getInitialLanguage(): LanguageCode {
+  if (typeof window === 'undefined') return DEFAULT_LANGUAGE;
+  try {
+    const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+    if (isValidLanguage(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_LANGUAGE;
+}
 
 function hasAutostartParam(): boolean {
   if (typeof window === 'undefined') return false;
@@ -60,8 +99,10 @@ export default function App() {
   const initialAutostart = hasAutostartParam();
   const initialPhase: GamePhase = initialAutostart ? 'playing' : 'title';
 
+  const [lang, setLang] = useState<LanguageCode>(getInitialLanguage);
+
   const matchRef = useRef<RtsMatchState>(
-    createInitialMatchState(initialPhase, 'demo', 'فرمانده', 3, {
+    createInitialMatchState(initialPhase, 'demo', 'Commander', 3, {
       crestId: DEFAULT_CREST_ID,
       difficulty: 'hard',
     })
@@ -74,11 +115,14 @@ export default function App() {
     zoom: -1,
   });
 
+  const mpClientRef = useRef<RandorMultiplayerClient | null>(null);
+  const mpClientIdRef = useRef<string | null>(null);
+
   const [gameMode, setGameMode] = useState<GameMode>('demo');
-  const [demoName, setDemoName] = useState<string>('فرمانده دمو');
+  const [demoName, setDemoName] = useState<string>('Commander');
   const [demoEnemyCount, setDemoEnemyCount] = useState<number>(3);
   const [selectedCrest, setSelectedCrest] = useState<CrestId>(DEFAULT_CREST_ID);
-  const [difficulty, setDifficulty] = useState<DifficultyLevel>('hard');
+  const difficulty: DifficultyLevel = 'hard';
   const [touchTool, setTouchTool] = useState<'command' | 'pan'>('command');
   const [phase, setPhase] = useState<GamePhase>(initialPhase);
   const [hud, setHud] = useState<HudSnapshot>(() => buildHudSnapshot(matchRef.current));
@@ -92,18 +136,61 @@ export default function App() {
     treasuryAddress: '',
     usdcContract: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
     entryFeeUsd: 5.0,
+    minDepositUsd: 1,
+    maxDepositUsd: 1000,
   });
   const [muted, setMuted] = useState<boolean>(false);
   const [walletModalOpen, setWalletModalOpen] = useState<boolean>(false);
+  const [diplomacyMarketTab, setDiplomacyMarketTab] = useState<'diplomacy' | 'market' | null>(null);
+  const [openRooms, setOpenRooms] = useState<MultiplayerRoomSummary[]>([]);
+  const [currentRoom, setCurrentRoom] = useState<MultiplayerRoomSummary | null>(null);
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [p2pListings, setP2pListings] = useState<MarketListing[]>([]);
+
+  const syncHudNow = useCallback(() => {
+    setHud(buildHudSnapshot(matchRef.current));
+  }, []);
+
+  // Apply <html> lang and dir reactively
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = getLanguageDir(lang);
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+    } catch {
+      // ignore storage errors
+    }
+  }, [lang]);
+
+  const handleChangeLanguage = useCallback(
+    (nextLang: LanguageCode) => {
+      setLang(nextLang);
+      if (wallet) {
+        void updateWalletLanguage(nextLang).then((updated) => {
+          if (updated) setWallet(updated);
+        });
+      }
+    },
+    [wallet]
+  );
 
   useEffect(() => {
     let active = true;
     fetchPolygonLiveConfig().then((cfg) => {
       if (active) setPolygonConfig(cfg);
     });
+    fetchOpenMultiplayerRooms().then((rms) => {
+      if (active) setOpenRooms(rms);
+    });
+    fetchP2PListings().then((lst) => {
+      if (active) setP2pListings(lst);
+    });
     fetchAuthenticatedWalletSession().then((session) => {
       if (!active || !session) return;
       setWallet(session.profile);
+      if (session.profile.preferredLanguage && isValidLanguage(session.profile.preferredLanguage)) {
+        setLang(session.profile.preferredLanguage);
+      }
       if (session.profile.selectedCrest && isValidCrestId(session.profile.selectedCrest)) {
         setSelectedCrest(session.profile.selectedCrest);
       }
@@ -119,6 +206,66 @@ export default function App() {
     });
     return () => {
       active = false;
+    };
+  }, []);
+
+  // WebSocket Multiplayer + Real-Time P2P Market Connection
+  useEffect(() => {
+    const client = new RandorMultiplayerClient();
+    mpClientRef.current = client;
+    client.connect();
+
+    const unsub = client.subscribe((msg) => {
+      if (msg.type === 'welcome') {
+        mpClientIdRef.current = msg.clientId;
+      } else if (msg.type === 'rooms:list') {
+        setOpenRooms(msg.rooms);
+      } else if (msg.type === 'room:joined') {
+        mpClientIdRef.current = msg.clientId;
+        setCurrentRoom(msg.room);
+        setMpError(null);
+      } else if (msg.type === 'room:updated') {
+        setCurrentRoom(msg.room);
+      } else if (msg.type === 'room:left') {
+        setCurrentRoom(null);
+      } else if (msg.type === 'market:listings') {
+        setP2pListings(msg.listings);
+      } else if (msg.type === 'error') {
+        setMpError(msg.message);
+      } else if (msg.type === 'room:started') {
+        const localUser =
+          msg.init.factionNames[msg.init.assignedFaction] ||
+          demoName ||
+          wallet?.username ||
+          'Commander';
+        const nextState = buildMatchStateFromInit(msg.init, msg.snapshot, localUser);
+        matchRef.current = nextState;
+        setGameMode(msg.init.mode);
+        const pLayout = getFactionLayout(nextState, nextState.controlledFaction);
+        const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
+        cameraRef.current.zoom = isNarrow ? 0.48 : 0.66;
+        cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
+        cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
+        document.body.dataset.state = 'playing';
+        setPhase('playing');
+        setMpError(null);
+        setHud(buildHudSnapshot(nextState));
+      } else if (msg.type === 'room:state') {
+        if (matchRef.current.roomCode === msg.snapshot.roomCode) {
+          const updated = applyServerSnapshotToState(matchRef.current, msg.snapshot);
+          matchRef.current = updated;
+          if (updated.phase === 'gameover') {
+            document.body.dataset.state = 'gameover';
+            setPhase('gameover');
+          }
+          setHud(buildHudSnapshot(updated));
+        }
+      }
+    });
+
+    return () => {
+      unsub();
+      client.disconnect();
     };
   }, []);
 
@@ -155,10 +302,6 @@ export default function App() {
     };
   }, []);
 
-  const syncHudNow = useCallback(() => {
-    setHud(buildHudSnapshot(matchRef.current));
-  }, []);
-
   const handleSelectCrest = useCallback(
     (crestId: CrestId) => {
       setSelectedCrest(crestId);
@@ -186,23 +329,25 @@ export default function App() {
         crestId: selectedCrest,
         mapSeed: freshSeed,
         difficulty,
+        initialLiveDollars: mode === 'live' ? wallet?.gameDollars : undefined,
       });
       matchRef.current = nextState;
-      const pLayout = getFactionLayout(nextState, 'player');
+      const pLayout = getFactionLayout(nextState, nextState.controlledFaction);
       const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
       cameraRef.current.zoom = isNarrow ? 0.48 : 0.66;
       cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
       cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
       document.body.dataset.state = 'playing';
       setPhase('playing');
+      setDiplomacyMarketTab(null);
       syncHudNow();
     },
-    [demoName, demoEnemyCount, selectedCrest, difficulty, syncHudNow]
+    [demoName, demoEnemyCount, selectedCrest, difficulty, wallet?.gameDollars, syncHudNow]
   );
 
   const handleStartDemo = useCallback(
     (username: string, enemyCount: number) => {
-      const clean = username.trim() || 'فرمانده دمو';
+      const clean = username.trim() || 'Commander';
       const clampedEnemies = clampEnemyCount(enemyCount, 1, 12);
       setDemoName(clean);
       setDemoEnemyCount(clampedEnemies);
@@ -213,15 +358,24 @@ export default function App() {
 
   const handleStartLive = useCallback(() => {
     if (!wallet?.liveEntryPaid) return;
-    startWithMode('live');
+    startWithMode('live', wallet.username);
   }, [wallet, startWithMode]);
 
   const handleRestart = useCallback(() => {
+    if (matchRef.current.roomCode) {
+      mpClientRef.current?.send({ type: 'room:start' });
+      return;
+    }
     startWithMode(gameMode);
   }, [gameMode, startWithMode]);
 
   const handleTogglePause = useCallback(() => {
     const state = matchRef.current;
+    if (state.roomCode) {
+      // Multiplayer stays live on server; only open/close local menu overlay
+      setPhase((prev) => (prev === 'paused' ? 'playing' : 'paused'));
+      return;
+    }
     if (state.phase === 'playing') {
       state.phase = 'paused';
       document.body.dataset.state = 'paused';
@@ -235,6 +389,10 @@ export default function App() {
   }, [syncHudNow]);
 
   const handleBackToTitle = useCallback(() => {
+    if (matchRef.current.roomCode) {
+      mpClientRef.current?.send({ type: 'room:leave' });
+      setCurrentRoom(null);
+    }
     matchRef.current = createInitialMatchState('title', gameMode, demoName, demoEnemyCount, {
       crestId: selectedCrest,
       mapSeed: generateRandomMapSeed(),
@@ -244,6 +402,7 @@ export default function App() {
     document.body.dataset.state = 'title';
     setPhase('title');
     setWalletModalOpen(false);
+    setDiplomacyMarketTab(null);
     syncHudNow();
   }, [gameMode, demoName, demoEnemyCount, selectedCrest, difficulty, syncHudNow]);
 
@@ -258,8 +417,9 @@ export default function App() {
 
   const handleCenterCamera = useCallback(() => {
     const s = matchRef.current;
-    const pLayout = getFactionLayout(s, 'player');
-    const castle = s.buildings.find((b) => b.faction === 'player' && b.kind === 'castle');
+    const myFaction = s.controlledFaction || 'player';
+    const pLayout = getFactionLayout(s, myFaction);
+    const castle = s.buildings.find((b) => b.faction === myFaction && b.kind === 'castle');
     cameraRef.current.x = (castle?.x ?? pLayout.castleX) + pLayout.dirX * 260;
     cameraRef.current.y = (castle?.y ?? pLayout.castleY) + pLayout.dirY * 140;
   }, []);
@@ -284,13 +444,14 @@ export default function App() {
     if (phase === 'gameover') {
       void flushLiveEarnings();
       const s = matchRef.current;
-      const pRes = s.factionResources.player;
+      const myFac = s.controlledFaction || 'player';
+      const pRes = s.factionResources[myFac];
       void syncPlayerResourcesToServer({
         water: Math.round(pRes.water),
         wheat: Math.round(pRes.wheat),
         wood: Math.round(pRes.wood),
         stone: Math.round(pRes.stone),
-        popCap: s.factionPopCap.player,
+        popCap: s.factionPopCap[myFac],
         elapsedSeconds: Math.round(s.stats.elapsedSeconds),
         unitsTrained: s.stats.unitsTrained,
         enemyUnitsDefeated: s.stats.enemyUnitsDefeated,
@@ -309,13 +470,14 @@ export default function App() {
 
     const syncTimer = window.setInterval(() => {
       const s = matchRef.current;
-      const pRes = s.factionResources.player;
+      const myFac = s.controlledFaction || 'player';
+      const pRes = s.factionResources[myFac];
       void syncPlayerResourcesToServer({
         water: Math.round(pRes.water),
         wheat: Math.round(pRes.wheat),
         wood: Math.round(pRes.wood),
         stone: Math.round(pRes.stone),
-        popCap: s.factionPopCap.player,
+        popCap: s.factionPopCap[myFac],
         elapsedSeconds: Math.round(s.stats.elapsedSeconds),
         unitsTrained: s.stats.unitsTrained,
         enemyUnitsDefeated: s.stats.enemyUnitsDefeated,
@@ -343,7 +505,8 @@ export default function App() {
         username,
         providerChoice,
         manualAddress,
-        selectedCrest
+        selectedCrest,
+        lang
       );
       setWallet(connected.profile);
       if (connected.resources && matchRef.current.phase === 'title') {
@@ -357,7 +520,7 @@ export default function App() {
       }
       gameAudio.playCoin();
     },
-    [selectedCrest, syncHudNow]
+    [selectedCrest, lang, syncHudNow]
   );
 
   const handleDisconnectWallet = useCallback(async () => {
@@ -365,15 +528,18 @@ export default function App() {
     setWallet(null);
   }, []);
 
-  const handlePayPolygonWithExtension = useCallback(async () => {
-    if (!wallet) throw new Error('ابتدا کیف پول را متصل کنید.');
-    const res = await payPolygonLiveEntryWithWallet(wallet, polygonConfig);
-    setWallet(res.profile);
-    gameAudio.playCoin();
-  }, [wallet, polygonConfig]);
+  const handlePayPolygonWithExtension = useCallback(
+    async (depositUsd: number) => {
+      if (!wallet) throw new Error('Connect wallet first.');
+      const res = await payPolygonLiveDepositWithWallet(wallet, polygonConfig, depositUsd);
+      setWallet(res.profile);
+      gameAudio.playCoin();
+    },
+    [wallet, polygonConfig]
+  );
 
-  const handleVerifyPolygonTxHash = useCallback(async (txHash: string) => {
-    const res = await verifyPolygonLiveEntryTx(txHash);
+  const handleVerifyPolygonTxHash = useCallback(async (txHash: string, depositUsd: number) => {
+    const res = await verifyPolygonLiveDepositTx(txHash, depositUsd);
     setWallet(res.profile);
     gameAudio.playCoin();
   }, []);
@@ -408,7 +574,29 @@ export default function App() {
   const handleTrainUnit = useCallback(
     (kind: UnitKind) => {
       const state = matchRef.current;
-      const res = queueUnitTraining(state, kind, 'player', state.deployBatchSize);
+      const myFac = state.controlledFaction || 'player';
+      const selectedBarracks = state.selectedBuildingId
+        ? state.buildings.find(
+            (b) =>
+              b.id === state.selectedBuildingId &&
+              b.faction === myFac &&
+              b.kind === 'barracks' &&
+              b.hp > 0
+          )
+        : undefined;
+      const targetBarracksId = selectedBarracks?.id ?? null;
+
+      if (state.roomCode) {
+        mpClientRef.current?.send({
+          type: 'cmd:train',
+          kind,
+          count: state.deployBatchSize,
+          barracksId: targetBarracksId,
+        });
+        gameAudio.playBuild();
+        return;
+      }
+      const res = queueUnitTraining(state, kind, myFac, state.deployBatchSize, targetBarracksId);
       if (res.ok) {
         gameAudio.playBuild();
       } else if (res.reason) {
@@ -420,13 +608,39 @@ export default function App() {
     [syncHudNow]
   );
 
+  const handleCycleBarracks = useCallback(() => {
+    const state = matchRef.current;
+    const myFac = state.controlledFaction || 'player';
+    const ownBarracks = state.buildings.filter(
+      (b) => b.faction === myFac && b.kind === 'barracks' && b.hp > 0
+    );
+    if (ownBarracks.length === 0) return;
+    const curIdx = ownBarracks.findIndex((b) => b.id === state.selectedBuildingId);
+    const nextIdx = (curIdx + 1) % ownBarracks.length;
+    const nextBarracks = ownBarracks[nextIdx];
+    state.selectedBuildingId = nextBarracks.id;
+    state.selectedUnitIds = [];
+    cameraRef.current.x = nextBarracks.x;
+    cameraRef.current.y = nextBarracks.y;
+    syncHudNow();
+  }, [syncHudNow]);
+
   const handleSelectAllArmy = useCallback(() => {
     const state = matchRef.current;
+    const myFac = state.controlledFaction || 'player';
     state.selectedUnitIds = state.units
-      .filter((u) => u.faction === 'player' && !u.isDead)
+      .filter((u) => u.faction === myFac && !u.isDead)
       .map((u) => u.id);
     setTouchTool('command');
     syncHudNow();
+  }, [syncHudNow]);
+
+  const handleDeselectUnits = useCallback(() => {
+    const state = matchRef.current;
+    if (state.selectedUnitIds.length > 0) {
+      state.selectedUnitIds = [];
+      syncHudNow();
+    }
   }, [syncHudNow]);
 
   const handleSpendCoinPack = useCallback(
@@ -435,24 +649,201 @@ export default function App() {
       if (!pack) return;
       if (!wallet) {
         setWalletModalOpen(true);
-        matchRef.current.lastEventMessage = 'ابتدا کیف پول خود را متصل کنید تا از کوین استفاده کنید.';
         syncHudNow();
         return;
       }
       const res = await spendCoinsForSupply(pack.coinCost);
       if (!res.ok || !res.profile) {
         setWalletModalOpen(true);
-        matchRef.current.lastEventMessage = res.error || 'موجودی کوین کافی نیست! از فروشگاه کیف پول کوین بخرید.';
         syncHudNow();
         return;
       }
       setWallet(res.profile);
-      deployCoinSupplyDrop(matchRef.current, packId, pack.coinCost);
+      deployCoinSupplyDrop(matchRef.current, packId, pack.coinCost, matchRef.current.controlledFaction);
       gameAudio.playCoin();
       syncHudNow();
     },
     [wallet, syncHudNow]
   );
+
+  // Multiplayer Lobby Callbacks
+  const handleCreateMultiplayerRoom = useCallback(
+    (username: string, mode: GameMode, enemyCount: number) => {
+      setMpError(null);
+      setDemoName(username);
+      mpClientRef.current?.connect();
+      mpClientRef.current?.send({
+        type: 'room:create',
+        username,
+        crestId: selectedCrest,
+        mode,
+        difficulty,
+        enemyCount,
+        walletAddress: wallet?.walletAddress ?? null,
+        initialLiveDollars: mode === 'live' ? wallet?.gameDollars : undefined,
+      });
+    },
+    [selectedCrest, difficulty, wallet]
+  );
+
+  const handleJoinMultiplayerRoom = useCallback(
+    (roomCode: string, username: string) => {
+      setMpError(null);
+      setDemoName(username);
+      mpClientRef.current?.connect();
+      mpClientRef.current?.send({
+        type: 'room:join',
+        roomCode,
+        username,
+        crestId: selectedCrest,
+        walletAddress: wallet?.walletAddress ?? null,
+        initialLiveDollars: wallet?.gameDollars,
+      });
+    },
+    [selectedCrest, wallet]
+  );
+
+  const handleLeaveMultiplayerRoom = useCallback(() => {
+    mpClientRef.current?.send({ type: 'room:leave' });
+    setCurrentRoom(null);
+  }, []);
+
+  const handleStartMultiplayerRoom = useCallback(() => {
+    mpClientRef.current?.send({ type: 'room:start' });
+  }, []);
+
+  // Diplomacy & Market Callbacks
+  const handleSignPact = useCallback(
+    (targetFaction: Faction, kind: PactKind, durationMinutes: number) => {
+      const state = matchRef.current;
+      if (state.roomCode) {
+        mpClientRef.current?.send({
+          type: 'cmd:diplomacy_sign',
+          targetFaction,
+          kind,
+          durationMinutes,
+        });
+        return;
+      }
+      const res = signDiplomacyPact(state, state.controlledFaction, targetFaction, kind, durationMinutes);
+      if (!res.ok && res.reason) {
+        state.lastEventMessage = res.reason;
+        state.lastEventCounter += 1;
+      }
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
+  const handleBreakPact = useCallback(
+    (targetFaction: Faction) => {
+      const state = matchRef.current;
+      if (state.roomCode) {
+        mpClientRef.current?.send({ type: 'cmd:diplomacy_break', targetFaction });
+        return;
+      }
+      breakDiplomacyPact(state, state.controlledFaction, targetFaction);
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
+  const handleSystemTrade = useCallback(
+    (resource: ResourceNodeKind, side: 'buy' | 'sell', quantity: number) => {
+      const state = matchRef.current;
+      if (state.roomCode) {
+        mpClientRef.current?.send({ type: 'cmd:system_trade', resource, side, quantity });
+        return;
+      }
+      const res = tradeWithSystemMarket(state, state.controlledFaction, resource, side, quantity);
+      if (res.ok) {
+        gameAudio.playCoin();
+      } else if (res.reason) {
+        state.lastEventMessage = res.reason;
+        state.lastEventCounter += 1;
+      }
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
+  const handleCreateP2PListing = useCallback(
+    async (resource: ResourceNodeKind, quantity: number, priceDollars: number) => {
+      const state = matchRef.current;
+      const myFac = state.controlledFaction || 'player';
+      if (!state.roomCode) {
+        if (state.factionResources[myFac][resource] < quantity) {
+          return { ok: false, error: 'Not enough resources.' };
+        }
+      }
+      const res = await createP2PListing({
+        sellerName: hud.demoPlayerName || demoName,
+        sellerFaction: myFac,
+        roomCode: state.roomCode,
+        resource,
+        quantity,
+        priceDollars,
+        mode: state.mode,
+        clientId: mpClientIdRef.current,
+      });
+      if (res.ok && !state.roomCode) {
+        state.factionResources[myFac][resource] -= quantity;
+        syncHudNow();
+      }
+      return res;
+    },
+    [hud.demoPlayerName, demoName, syncHudNow]
+  );
+
+  const handleBuyP2PListing = useCallback(
+    async (listing: MarketListing) => {
+      const state = matchRef.current;
+      const myFac = state.controlledFaction || 'player';
+      if (!state.roomCode) {
+        if ((state.factionDollars[myFac] ?? 0) < listing.priceDollars) {
+          return { ok: false, error: 'Insufficient Game $.' };
+        }
+      }
+      const res = await buyP2PListing({
+        listingId: listing.id,
+        buyerName: hud.demoPlayerName || demoName,
+        buyerFaction: myFac,
+        roomCode: state.roomCode,
+        clientId: mpClientIdRef.current,
+      });
+      if (res.ok && !state.roomCode) {
+        state.factionDollars[myFac] =
+          Math.round(((state.factionDollars[myFac] ?? 0) - listing.priceDollars) * 100) / 100;
+        state.factionResources[myFac][listing.resource] += listing.quantity;
+        gameAudio.playCoin();
+        syncHudNow();
+      }
+      return res;
+    },
+    [hud.demoPlayerName, demoName, syncHudNow]
+  );
+
+  const handleCancelP2PListing = useCallback(
+    async (listingId: string) => {
+      const state = matchRef.current;
+      const myFac = state.controlledFaction || 'player';
+      const existing = p2pListings.find((l) => l.id === listingId);
+      const ok = await cancelP2PListing(listingId);
+      if (ok && existing && !state.roomCode) {
+        state.factionResources[myFac][existing.resource] += existing.quantity;
+        syncHudNow();
+      }
+    },
+    [p2pListings, syncHudNow]
+  );
+
+  const myFaction = hud.controlledFaction || 'player';
+  const myResources = matchRef.current.factionResources[myFaction] ?? {
+    water: hud.water,
+    wheat: hud.wheat,
+    wood: hud.wood,
+    stone: hud.stone,
+  };
 
   return (
     <main className="relative w-screen h-screen overflow-hidden">
@@ -460,24 +851,37 @@ export default function App() {
         matchRef={matchRef}
         spritesRef={spritesRef}
         crestsRef={crestsRef}
+        lang={lang}
         touchTool={touchTool}
         onHudSync={setHud}
         onPhaseChange={setPhase}
         onTogglePause={handleTogglePause}
         onToggleMute={handleToggleMute}
         onRestart={handleRestart}
+        onPlaceBuildingCmd={(kind, x, y) => {
+          mpClientRef.current?.send({ type: 'cmd:build', kind, x, y });
+        }}
+        onMoveUnitsCmd={(unitIds, x, y) => {
+          mpClientRef.current?.send({ type: 'cmd:move', unitIds, x, y });
+        }}
+        onSetRallyCmd={(buildingId, x, y) => {
+          mpClientRef.current?.send({ type: 'cmd:rally', buildingId, x, y });
+        }}
         cameraRef={cameraRef}
       />
 
       {phase === 'title' && (
         <TitleScreen
+          lang={lang}
+          onChangeLanguage={handleChangeLanguage}
           wallet={wallet}
           market={market}
           polygonConfig={polygonConfig}
           selectedCrest={selectedCrest}
-          difficulty={difficulty}
+          openRooms={openRooms}
+          currentRoom={currentRoom}
+          mpError={mpError}
           onSelectCrest={handleSelectCrest}
-          onSelectDifficulty={setDifficulty}
           onConnectWallet={handleConnectWallet}
           onDisconnectWallet={handleDisconnectWallet}
           onPayPolygonWithExtension={handlePayPolygonWithExtension}
@@ -485,13 +889,18 @@ export default function App() {
           onBuyCoins={handleBuyCoins}
           onStartDemo={handleStartDemo}
           onStartLive={handleStartLive}
+          onCreateMultiplayerRoom={handleCreateMultiplayerRoom}
+          onJoinMultiplayerRoom={handleJoinMultiplayerRoom}
+          onLeaveMultiplayerRoom={handleLeaveMultiplayerRoom}
+          onStartMultiplayerRoom={handleStartMultiplayerRoom}
         />
       )}
 
       {(phase === 'playing' || phase === 'paused') && (
         <GameHud
+          lang={lang}
           hud={hud}
-          resources={matchRef.current.factionResources.player}
+          resources={myResources}
           wallet={wallet}
           sprites={sprites}
           muted={muted}
@@ -502,17 +911,39 @@ export default function App() {
           onSelectBuildMode={handleSelectBuildMode}
           onSetBatchSize={handleSetBatchSize}
           onTrainUnit={handleTrainUnit}
+          onCycleBarracks={handleCycleBarracks}
           onSelectAllArmy={handleSelectAllArmy}
+          onDeselectUnits={handleDeselectUnits}
           onSpendCoinPack={handleSpendCoinPack}
           onOpenWalletModal={() => setWalletModalOpen(true)}
+          onOpenDiplomacy={() => setDiplomacyMarketTab('diplomacy')}
+          onOpenMarket={() => setDiplomacyMarketTab('market')}
           onToggleMute={handleToggleMute}
           onTogglePause={handleTogglePause}
           onRestart={handleRestart}
         />
       )}
 
+      {diplomacyMarketTab && (phase === 'playing' || phase === 'paused') && (
+        <DiplomacyMarketModal
+          lang={lang}
+          initialTab={diplomacyMarketTab}
+          hud={hud}
+          resources={myResources}
+          p2pListings={p2pListings}
+          onSignPact={handleSignPact}
+          onBreakPact={handleBreakPact}
+          onSystemTrade={handleSystemTrade}
+          onCreateP2PListing={handleCreateP2PListing}
+          onBuyP2PListing={handleBuyP2PListing}
+          onCancelP2PListing={handleCancelP2PListing}
+          onClose={() => setDiplomacyMarketTab(null)}
+        />
+      )}
+
       {phase === 'paused' && (
         <PauseModal
+          lang={lang}
           onResume={handleTogglePause}
           onRestart={handleRestart}
           onBackToTitle={handleBackToTitle}
@@ -521,6 +952,7 @@ export default function App() {
 
       {phase === 'gameover' && (
         <GameOverModal
+          lang={lang}
           hud={hud}
           onPlayAgain={handleRestart}
           onBackToTitle={handleBackToTitle}
@@ -529,6 +961,7 @@ export default function App() {
 
       {walletModalOpen && gameMode === 'live' && (
         <WalletModal
+          lang={lang}
           wallet={wallet}
           market={market}
           onConnectWallet={handleConnectWallet}

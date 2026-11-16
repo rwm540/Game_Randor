@@ -2,14 +2,19 @@ import React, { useEffect, useRef } from 'react';
 import { BUILDING_BLUEPRINTS } from '../game/economy';
 import {
   FACTION_META,
+  clearUnitSelection,
   countFactionUnits,
+  findFriendlyUnitAt,
+  getActivePactBetween,
   getFactionColor,
   getFactionLayout,
   isValidBuildLocation,
   issueMoveArcCommand,
   placeBuilding,
+  selectUnitsInWorldRect,
   stepSimulation,
 } from '../game/rtsEngine';
+import { getResourceLabel, t } from '../i18n/translations';
 import { CrestAtlas, SpriteAtlas, SpriteKey } from '../game/sprites';
 import { BIOME_PALETTES } from '../game/terrain';
 import { gameAudio } from '../game/audio';
@@ -18,14 +23,21 @@ import {
   BuildingKind,
   CrestId,
   DifficultyLevel,
+  DiplomacyOfferTerms,
+  DiplomaticPact,
   EnemyCastleStatus,
+  EnemyFaction,
+  Faction,
   FloatingPopup,
   GameMode,
+  LanguageCode,
   Particle,
   RtsMatchState,
   TensionPhase,
+  TrainingOrder,
   TreeProp,
   Unit,
+  UnitKind,
 } from '../game/types';
 
 export interface HudSnapshot {
@@ -34,18 +46,27 @@ export interface HudSnapshot {
   phase: RtsMatchState['phase'];
   outcome: RtsMatchState['outcome'];
   biomeLabelFa: string;
+  biome: RtsMatchState['biome'];
   terrainSeed: number;
   difficulty: DifficultyLevel;
   playerCrestId: CrestId;
+  controlledFaction: Faction;
+  roomCode: string | null;
+  humanControlledFactions: Faction[];
+  factionNames: Partial<Record<Faction, string>>;
   water: number;
   wheat: number;
   wood: number;
   stone: number;
+  gameDollars: number;
   popCount: number;
   popCap: number;
   rationPct: number;
   selectedUnitCount: number;
   selectedBuildingKind: BuildingKind | null;
+  selectedBarracksIndex: number | null;
+  totalOwnBarracks: number;
+  selectedBarracksQueueCount: number;
   activeBuildMode: BuildingKind | null;
   deployBatchSize: 1 | 3 | 5;
   queueCount: number;
@@ -53,7 +74,10 @@ export interface HudSnapshot {
   playerCastleMaxHp: number;
   enemyCount: number;
   enemyCastlesAlive: number;
+  livingCastlesCount: number;
   enemyCastles: EnemyCastleStatus[];
+  pacts: DiplomaticPact[];
+  diplomacyTerms: Record<EnemyFaction, DiplomacyOfferTerms>;
   tensionPhase: TensionPhase;
   breathingRemainingSec: number;
   elapsedSeconds: number;
@@ -69,12 +93,16 @@ interface BattlefieldCanvasProps {
   matchRef: React.MutableRefObject<RtsMatchState>;
   spritesRef: React.MutableRefObject<SpriteAtlas>;
   crestsRef: React.MutableRefObject<CrestAtlas>;
+  lang: LanguageCode;
   touchTool: 'command' | 'pan';
   onHudSync: (snapshot: HudSnapshot) => void;
   onPhaseChange: (phase: RtsMatchState['phase']) => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onRestart: () => void;
+  onPlaceBuildingCmd?: (kind: BuildingKind, x: number, y: number) => void;
+  onMoveUnitsCmd?: (unitIds: string[], x: number, y: number) => void;
+  onSetRallyCmd?: (buildingId: string, x: number, y: number) => void;
   cameraRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>;
 }
 
@@ -95,35 +123,56 @@ function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: nu
 }
 
 export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
-  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle');
+  const myFaction = state.controlledFaction || 'player';
+  const pCastle = state.buildings.find((b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0);
   const selBuilding = state.buildings.find((b) => b.id === state.selectedBuildingId);
-  const pRes = state.factionResources.player;
+  const ownBarracks = state.buildings.filter(
+    (b) => b.faction === myFaction && b.kind === 'barracks' && b.hp > 0
+  );
+  const selectedBarracksPos = ownBarracks.findIndex((b) => b.id === state.selectedBuildingId);
+  const selectedBarracksQueueCount =
+    selectedBarracksPos >= 0
+      ? state.trainingQueue.filter((q) => q.barracksId === ownBarracks[selectedBarracksPos].id).length
+      : 0;
+  const pRes = state.factionResources[myFaction] ?? { water: 0, wheat: 0, wood: 0, stone: 0 };
   return {
     mode: state.mode,
-    demoPlayerName: state.demoPlayerName,
+    demoPlayerName: state.factionNames?.[myFaction] || state.demoPlayerName,
     phase: state.phase,
     outcome: state.outcome,
     biomeLabelFa: state.biomeLabelFa,
+    biome: state.biome,
     terrainSeed: state.terrainSeed,
     difficulty: state.difficulty,
-    playerCrestId: state.playerCrestId,
+    playerCrestId: state.factionCrests?.[myFaction] ?? state.playerCrestId,
+    controlledFaction: myFaction,
+    roomCode: state.roomCode ?? null,
+    humanControlledFactions: state.humanControlledFactions ?? ['player'],
+    factionNames: state.factionNames ?? {},
     water: Math.round(pRes.water),
     wheat: Math.round(pRes.wheat),
     wood: Math.round(pRes.wood),
     stone: Math.round(pRes.stone),
-    popCount: countFactionUnits(state.units, 'player'),
-    popCap: state.factionPopCap.player,
-    rationPct: Math.round(state.factionRationEfficiency.player * 100),
+    gameDollars: Math.round((state.factionDollars?.[myFaction] ?? 0) * 100) / 100,
+    popCount: countFactionUnits(state.units, myFaction),
+    popCap: state.factionPopCap[myFaction] ?? 20,
+    rationPct: Math.round((state.factionRationEfficiency[myFaction] ?? 1) * 100),
     selectedUnitCount: state.selectedUnitIds.length,
     selectedBuildingKind: selBuilding ? selBuilding.kind : null,
+    selectedBarracksIndex: selectedBarracksPos >= 0 ? selectedBarracksPos + 1 : null,
+    totalOwnBarracks: ownBarracks.length,
+    selectedBarracksQueueCount,
     activeBuildMode: state.activeBuildMode,
     deployBatchSize: state.deployBatchSize,
-    queueCount: state.trainingQueue.filter((q) => q.faction === 'player').length,
+    queueCount: state.trainingQueue.filter((q) => q.faction === myFaction).length,
     playerCastleHp: Math.round(pCastle?.hp ?? 0),
     playerCastleMaxHp: pCastle?.maxHp ?? BUILDING_BLUEPRINTS.castle.maxHp,
     enemyCount: state.stats.enemyCount,
     enemyCastlesAlive: state.stats.enemyCastlesAlive,
+    livingCastlesCount: state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).length,
     enemyCastles: state.stats.enemyCastles,
+    pacts: state.pacts ?? [],
+    diplomacyTerms: state.diplomacyTerms,
     tensionPhase: state.stats.tensionPhase,
     breathingRemainingSec: state.stats.breathingRemainingSec,
     elapsedSeconds: Math.round(state.stats.elapsedSeconds),
@@ -162,18 +211,24 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   matchRef,
   spritesRef,
   crestsRef,
+  lang,
   touchTool,
   onHudSync,
   onPhaseChange,
   onTogglePause,
   onToggleMute,
   onRestart,
+  onPlaceBuildingCmd,
+  onMoveUnitsCmd,
+  onSetRallyCmd,
   cameraRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const touchToolRef = useRef<'command' | 'pan'>(touchTool);
   touchToolRef.current = touchTool;
+  const langRef = useRef<LanguageCode>(lang);
+  langRef.current = lang;
 
   const callbacksRef = useRef({
     onHudSync,
@@ -181,6 +236,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onTogglePause,
     onToggleMute,
     onRestart,
+    onPlaceBuildingCmd,
+    onMoveUnitsCmd,
+    onSetRallyCmd,
   });
   callbacksRef.current = {
     onHudSync,
@@ -188,6 +246,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onTogglePause,
     onToggleMute,
     onRestart,
+    onPlaceBuildingCmd,
+    onMoveUnitsCmd,
+    onSetRallyCmd,
   };
 
   useEffect(() => {
@@ -237,10 +298,25 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       pinchStartZoom: 0.65,
       pinchMidX: 0,
       pinchMidY: 0,
+      longPressTriggered: false,
+      twoFingerCancelLock: false,
+      twoFingerTapStart: 0,
+      twoFingerMoved: false,
+      twoFingerDistStart: 0,
+      twoFingerMidStartX: 0,
+      twoFingerMidStartY: 0,
       targetReticleX: 0,
       targetReticleY: 0,
       targetReticleTimer: 0,
       targetReticleHostile: false,
+    };
+
+    let longPressTimer: number | null = null;
+    const cancelLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
     };
 
     let viewW = container.clientWidth || 1280;
@@ -269,7 +345,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           cameraRef.current.x = world.worldWidth * 0.5;
           cameraRef.current.y = world.worldHeight * 0.5;
         } else {
-          const pLayout = getFactionLayout(world, 'player');
+          const pLayout = getFactionLayout(world, world.controlledFaction || 'player');
           const basePlayingZoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, fitZoom * 2.1));
           cameraRef.current.zoom = basePlayingZoom;
           cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
@@ -302,12 +378,22 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     };
 
     const triggerMoveOrder = (state: RtsMatchState, wx: number, wy: number) => {
+      const myFaction = state.controlledFaction || 'player';
+      const validIds = state.selectedUnitIds.filter((id) =>
+        state.units.some((u) => u.id === id && u.faction === myFaction && !u.isDead)
+      );
+      if (validIds.length === 0) {
+        state.selectedUnitIds = [];
+        return;
+      }
+      state.selectedUnitIds = validIds;
+
       const hitEnemyUnit = state.units.some(
-        (u) => u.faction !== 'player' && !u.isDead && Math.hypot(u.x - wx, u.y - wy) <= u.radius + 24
+        (u) => u.faction !== myFaction && !u.isDead && Math.hypot(u.x - wx, u.y - wy) <= u.radius + 24
       );
       const hitEnemyBld = state.buildings.some(
         (b) =>
-          b.faction !== 'player' &&
+          b.faction !== myFaction &&
           b.hp > 0 &&
           Math.abs(b.x - wx) <= b.width * 0.58 &&
           Math.abs(b.y - wy) <= b.height * 0.58
@@ -317,15 +403,29 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       pointerState.targetReticleTimer = 0.7;
       pointerState.targetReticleHostile = hitEnemyUnit || hitEnemyBld;
 
-      issueMoveArcCommand(state, state.selectedUnitIds, wx, wy, 'player');
+      if (state.roomCode && callbacksRef.current.onMoveUnitsCmd) {
+        callbacksRef.current.onMoveUnitsCmd(validIds, wx, wy);
+      } else {
+        issueMoveArcCommand(state, validIds, wx, wy, myFaction);
+      }
       gameAudio.playBuild();
       callbacksRef.current.onHudSync(buildHudSnapshot(state));
     };
 
     const handleTapOrClick = (wx: number, wy: number) => {
       const state = matchRef.current;
+      const myFaction = state.controlledFaction || 'player';
       if (state.activeBuildMode) {
-        const result = placeBuilding(state, state.activeBuildMode, 'player', wx, wy);
+        if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
+          const kind = state.activeBuildMode;
+          callbacksRef.current.onPlaceBuildingCmd(kind, wx, wy);
+          state.activeBuildMode = null;
+          gameAudio.playBuild();
+          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[kind]?.labelEn || 'Build', '#1D4ED8');
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
+        const result = placeBuilding(state, state.activeBuildMode, myFaction, wx, wy);
         if (result.ok) {
           gameAudio.playBuild();
           spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[state.activeBuildMode]?.labelFa || 'ساخت', '#1D4ED8');
@@ -337,9 +437,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         return;
       }
 
-      const clickedUnit = state.units.find(
-        (u) => u.faction === 'player' && !u.isDead && Math.hypot(u.x - wx, u.y - wy) <= u.radius + 20
-      );
+      const clickedUnit = findFriendlyUnitAt(state, wx, wy, myFaction, 10);
       if (clickedUnit) {
         state.selectedUnitIds = [clickedUnit.id];
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
@@ -348,13 +446,16 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       const clickedBuilding = state.buildings.find(
         (b) =>
-          b.faction === 'player' &&
+          b.faction === myFaction &&
           b.hp > 0 &&
-          Math.abs(b.x - wx) <= b.width * 0.6 &&
-          Math.abs(b.y - wy) <= b.height * 0.6
+          Math.abs(b.x - wx) <= b.width * 0.48 &&
+          Math.abs(b.y - wy) <= b.height * 0.48
       );
       if (clickedBuilding) {
         state.selectedBuildingId = clickedBuilding.id;
+        if (clickedBuilding.kind === 'barracks') {
+          state.selectedUnitIds = [];
+        }
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
         return;
       }
@@ -366,6 +467,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
     const handleMouseDown = (e: MouseEvent) => {
       const state = matchRef.current;
+      const myFaction = state.controlledFaction || 'player';
       if (state.phase !== 'playing') return;
       const { sx, sy, wx, wy } = screenToWorld(e.clientX, e.clientY);
       pointerState.hoverWorldX = wx;
@@ -388,24 +490,40 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       }
 
       if (e.button === 2) {
+        pointerState.isDraggingMarquee = false;
         if (state.activeBuildMode) {
           state.activeBuildMode = null;
+          spawnPopup(popups, wx, wy, '✕', '#64748B');
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
+        if (clearUnitSelection(state)) {
+          spawnPopup(popups, wx, wy, '✕', '#64748B');
+          state.lastEventMessage =
+            langRef.current === 'fa' ? 'انتخاب نیروها لغو شد.' : 'Unit selection cleared.';
+          state.lastEventCounter += 1;
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
         }
         const selectedBld = state.buildings.find(
-          (b) => b.id === state.selectedBuildingId && b.faction === 'player' && b.kind === 'barracks'
+          (b) => b.id === state.selectedBuildingId && b.faction === myFaction && b.kind === 'barracks'
         );
-        if (state.selectedUnitIds.length > 0) {
-          triggerMoveOrder(state, wx, wy);
-        } else if (selectedBld) {
-          selectedBld.rallyX = Math.max(80, Math.min(state.worldWidth - 80, wx));
-          selectedBld.rallyY = Math.max(80, Math.min(state.worldHeight - 80, wy));
-          pointerState.targetReticleX = selectedBld.rallyX;
-          pointerState.targetReticleY = selectedBld.rallyY;
+        if (selectedBld) {
+          const rx = Math.max(80, Math.min(state.worldWidth - 80, wx));
+          const ry = Math.max(80, Math.min(state.worldHeight - 80, wy));
+          selectedBld.rallyX = rx;
+          selectedBld.rallyY = ry;
+          if (state.roomCode && callbacksRef.current.onSetRallyCmd) {
+            callbacksRef.current.onSetRallyCmd(selectedBld.id, rx, ry);
+          }
+          pointerState.targetReticleX = rx;
+          pointerState.targetReticleY = ry;
           pointerState.targetReticleTimer = 0.65;
           pointerState.targetReticleHostile = false;
           state.lastEventMessage = 'نقطه تجمع پادگان تنظیم شد.';
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+        } else if (state.selectedBuildingId) {
+          state.selectedBuildingId = null;
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
         }
         return;
@@ -466,23 +584,10 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       if (dragDist > 12) {
         const cam = cameraRef.current;
-        const x1 = (Math.min(pointerState.dragStartScreenX, sx) - viewW * 0.5) / cam.zoom + cam.x;
-        const x2 = (Math.max(pointerState.dragStartScreenX, sx) - viewW * 0.5) / cam.zoom + cam.x;
-        const y1 = (Math.min(pointerState.dragStartScreenY, sy) - viewH * 0.5) / cam.zoom + cam.y;
-        const y2 = (Math.max(pointerState.dragStartScreenY, sy) - viewH * 0.5) / cam.zoom + cam.y;
-
-        const boxed = state.units
-          .filter(
-            (u) =>
-              u.faction === 'player' &&
-              !u.isDead &&
-              u.x >= x1 &&
-              u.x <= x2 &&
-              u.y >= y1 &&
-              u.y <= y2
-          )
-          .map((u) => u.id);
-        state.selectedUnitIds = boxed;
+        const x1 = (pointerState.dragStartScreenX - viewW * 0.5) / cam.zoom + cam.x;
+        const y1 = (pointerState.dragStartScreenY - viewH * 0.5) / cam.zoom + cam.y;
+        const myFaction = state.controlledFaction || 'player';
+        state.selectedUnitIds = selectUnitsInWorldRect(state, x1, y1, wx, wy, myFaction);
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
         return;
       }
@@ -497,18 +602,31 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       e.preventDefault();
 
       if (e.touches.length === 2) {
+        cancelLongPress();
         pointerState.isDraggingMarquee = false;
         pointerState.isPanning = false;
         const t1 = e.touches[0];
         const t2 = e.touches[1];
-        pointerState.pinchStartDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        const midX = (t1.clientX + t2.clientX) * 0.5;
+        const midY = (t1.clientY + t2.clientY) * 0.5;
+        pointerState.pinchStartDist = dist;
         pointerState.pinchStartZoom = cameraRef.current.zoom;
-        pointerState.pinchMidX = (t1.clientX + t2.clientX) * 0.5;
-        pointerState.pinchMidY = (t1.clientY + t2.clientY) * 0.5;
+        pointerState.pinchMidX = midX;
+        pointerState.pinchMidY = midY;
+        pointerState.twoFingerTapStart = performance.now();
+        pointerState.twoFingerMoved = false;
+        pointerState.twoFingerDistStart = dist;
+        pointerState.twoFingerMidStartX = midX;
+        pointerState.twoFingerMidStartY = midY;
+        pointerState.twoFingerCancelLock = false;
         return;
       }
 
       if (e.touches.length === 1) {
+        cancelLongPress();
+        pointerState.longPressTriggered = false;
+        pointerState.twoFingerCancelLock = false;
         const touch = e.touches[0];
         const { sx, sy, wx, wy } = screenToWorld(touch.clientX, touch.clientY);
         pointerState.hoverWorldX = wx;
@@ -539,6 +657,29 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           pointerState.dragCurrentScreenX = sx;
           pointerState.dragCurrentScreenY = sy;
         }
+
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = null;
+          const liveState = matchRef.current;
+          if (liveState.phase !== 'playing') return;
+          if (liveState.activeBuildMode) {
+            liveState.activeBuildMode = null;
+            pointerState.longPressTriggered = true;
+            pointerState.isDraggingMarquee = false;
+            pointerState.isPanning = false;
+            spawnPopup(popups, wx, wy, '✕', '#64748B');
+            callbacksRef.current.onHudSync(buildHudSnapshot(liveState));
+          } else if (clearUnitSelection(liveState)) {
+            pointerState.longPressTriggered = true;
+            pointerState.isDraggingMarquee = false;
+            pointerState.isPanning = false;
+            spawnPopup(popups, wx, wy, '✕', '#64748B');
+            liveState.lastEventMessage =
+              langRef.current === 'fa' ? 'انتخاب نیروها لغو شد.' : 'Unit selection cleared.';
+            liveState.lastEventCounter += 1;
+            callbacksRef.current.onHudSync(buildHudSnapshot(liveState));
+          }
+        }, 420);
       }
     };
 
@@ -548,15 +689,23 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       e.preventDefault();
 
       if (e.touches.length === 2 && pointerState.pinchStartDist > 10) {
+        cancelLongPress();
         userManualZoom = true;
         const t1 = e.touches[0];
         const t2 = e.touches[1];
         const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        const midX = (t1.clientX + t2.clientX) * 0.5;
+        const midY = (t1.clientY + t2.clientY) * 0.5;
+        if (
+          Math.abs(dist - pointerState.twoFingerDistStart) > 14 ||
+          Math.hypot(midX - pointerState.twoFingerMidStartX, midY - pointerState.twoFingerMidStartY) > 14
+        ) {
+          pointerState.twoFingerMoved = true;
+        }
+
         const scale = dist / pointerState.pinchStartDist;
         cameraRef.current.zoom = Math.max(0.18, Math.min(1.65, pointerState.pinchStartZoom * scale));
 
-        const midX = (t1.clientX + t2.clientX) * 0.5;
-        const midY = (t1.clientY + t2.clientY) * 0.5;
         cameraRef.current.x -= (midX - pointerState.pinchMidX) / cameraRef.current.zoom;
         cameraRef.current.y -= (midY - pointerState.pinchMidY) / cameraRef.current.zoom;
         pointerState.pinchMidX = midX;
@@ -569,6 +718,10 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const { sx, sy, wx, wy } = screenToWorld(touch.clientX, touch.clientY);
         pointerState.hoverWorldX = wx;
         pointerState.hoverWorldY = wy;
+
+        if (Math.hypot(sx - pointerState.dragStartScreenX, sy - pointerState.dragStartScreenY) > 10) {
+          cancelLongPress();
+        }
 
         if (pointerState.isDraggingMinimap) {
           jumpCameraFromMinimap(sx, sy);
@@ -587,9 +740,35 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     };
 
     const handleTouchEnd = (e: TouchEvent) => {
+      cancelLongPress();
       const state = matchRef.current;
       if (e.touches.length > 0) {
+        if (
+          !pointerState.twoFingerMoved &&
+          performance.now() - pointerState.twoFingerTapStart < 320 &&
+          state.phase === 'playing'
+        ) {
+          if (state.activeBuildMode) {
+            state.activeBuildMode = null;
+            pointerState.twoFingerCancelLock = true;
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          } else if (clearUnitSelection(state)) {
+            pointerState.twoFingerCancelLock = true;
+            state.lastEventMessage =
+              langRef.current === 'fa' ? 'انتخاب نیروها لغو شد.' : 'Unit selection cleared.';
+            state.lastEventCounter += 1;
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          }
+        }
         pointerState.pinchStartDist = 0;
+        return;
+      }
+
+      if (pointerState.twoFingerCancelLock || pointerState.longPressTriggered) {
+        pointerState.twoFingerCancelLock = false;
+        pointerState.longPressTriggered = false;
+        pointerState.isPanning = false;
+        pointerState.isDraggingMarquee = false;
         return;
       }
 
@@ -621,23 +800,10 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const dragDist = Math.hypot(sx - pointerState.dragStartScreenX, sy - pointerState.dragStartScreenY);
         if (dragDist > 16) {
           const cam = cameraRef.current;
-          const x1 = (Math.min(pointerState.dragStartScreenX, sx) - viewW * 0.5) / cam.zoom + cam.x;
-          const x2 = (Math.max(pointerState.dragStartScreenX, sx) - viewW * 0.5) / cam.zoom + cam.x;
-          const y1 = (Math.min(pointerState.dragStartScreenY, sy) - viewH * 0.5) / cam.zoom + cam.y;
-          const y2 = (Math.max(pointerState.dragStartScreenY, sy) - viewH * 0.5) / cam.zoom + cam.y;
-
-          const boxed = state.units
-            .filter(
-              (u) =>
-                u.faction === 'player' &&
-                !u.isDead &&
-                u.x >= x1 &&
-                u.x <= x2 &&
-                u.y >= y1 &&
-                u.y <= y2
-            )
-            .map((u) => u.id);
-          state.selectedUnitIds = boxed;
+          const x1 = (pointerState.dragStartScreenX - viewW * 0.5) / cam.zoom + cam.x;
+          const y1 = (pointerState.dragStartScreenY - viewH * 0.5) / cam.zoom + cam.y;
+          const myFaction = state.controlledFaction || 'player';
+          state.selectedUnitIds = selectUnitsInWorldRect(state, x1, y1, wx, wy, myFaction);
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
         } else if (state.phase === 'playing') {
           handleTapOrClick(wx, wy);
@@ -662,10 +828,16 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       const code = e.code;
 
       if (code === 'Escape' || code === 'KeyP') {
-        if (state.activeBuildMode && code === 'Escape') {
-          state.activeBuildMode = null;
-          callbacksRef.current.onHudSync(buildHudSnapshot(state));
-          return;
+        if (code === 'Escape') {
+          if (state.activeBuildMode) {
+            state.activeBuildMode = null;
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+            return;
+          }
+          if (clearUnitSelection(state)) {
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+            return;
+          }
         }
         if (state.phase === 'playing' || state.phase === 'paused') {
           e.preventDefault();
@@ -678,9 +850,11 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         callbacksRef.current.onToggleMute();
       } else if (code === 'KeyR' && (state.phase === 'playing' || state.phase === 'gameover')) {
         callbacksRef.current.onRestart();
-      } else if (code === 'KeyA' && state.phase === 'playing') {
+      } else if (code === 'KeyA' && (e.ctrlKey || e.metaKey) && state.phase === 'playing') {
+        e.preventDefault();
+        const myFaction = state.controlledFaction || 'player';
         state.selectedUnitIds = state.units
-          .filter((u) => u.faction === 'player' && !u.isDead)
+          .filter((u) => u.faction === myFaction && !u.isDead)
           .map((u) => u.id);
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
       }
@@ -693,11 +867,14 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     };
 
     const clearInputs = () => {
+      cancelLongPress();
       keysPressed.clear();
       pointerState.isDraggingMarquee = false;
       pointerState.isPanning = false;
       pointerState.isDraggingMinimap = false;
       pointerState.pinchStartDist = 0;
+      pointerState.longPressTriggered = false;
+      pointerState.twoFingerCancelLock = false;
     };
 
     canvas.addEventListener('mousedown', handleMouseDown);
@@ -747,19 +924,19 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         cameraRef.current.y = state.worldHeight * 0.5 + Math.cos(now * 0.00018) * Math.min(90, panSpanY);
       }
 
-      if (state.phase === 'playing') {
+      if (state.phase === 'playing' && !state.roomCode) {
         const { events } = stepSimulation(state, dt, particles);
         for (const ev of events) {
           if (ev.type === 'rifle') gameAudio.playRifle();
           else if (ev.type === 'cannon') gameAudio.playCannon();
           else if (ev.type === 'build') {
             gameAudio.playBuild();
-            spawnPopup(popups, ev.x, ev.y - 24, 'ساختمان تکمیل شد', '#1D4ED8');
+            spawnPopup(popups, ev.x, ev.y - 24, '✓', '#1D4ED8');
           } else if (ev.type === 'coin') {
             gameAudio.playCoin();
-            spawnPopup(popups, ev.x, ev.y - 18, '+$0.50 کوین', '#15803D');
+            spawnPopup(popups, ev.x, ev.y - 18, '+$0.50', '#15803D');
           } else if (ev.type === 'explosion') {
-            spawnPopup(popups, ev.x, ev.y - 14, 'انهدام!', '#B91C1C');
+            spawnPopup(popups, ev.x, ev.y - 14, '💥', '#B91C1C');
           } else if (ev.type === 'victory') gameAudio.playFanfare(true);
           else if (ev.type === 'defeat') gameAudio.playFanfare(false);
         }
@@ -791,7 +968,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const prevPhase = lastObservedPhase;
         lastObservedPhase = state.phase;
         if (prevPhase === 'title' && state.phase === 'playing' && !userManualZoom) {
-          const pLayout = getFactionLayout(state, 'player');
+          const pLayout = getFactionLayout(state, state.controlledFaction || 'player');
           cameraRef.current.zoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, viewW / 2150));
           cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
           cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
@@ -819,11 +996,17 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         particles,
         popups,
         pointerState,
+        langRef.current,
         now
       );
 
       const frameElapsed = performance.now() - frameStart;
-      const yieldMs = state.phase === 'title' ? 110 : frameElapsed > 8 ? Math.min(48, Math.round(frameElapsed + 14)) : 12;
+      const yieldMs =
+        state.phase !== 'playing'
+          ? 110
+          : frameElapsed > 8
+            ? Math.min(60, Math.round(frameElapsed + 22))
+            : 34;
       timeoutId = window.setTimeout(() => {
         if (!disposed) rafId = requestAnimationFrame(loop);
       }, yieldMs);
@@ -963,8 +1146,10 @@ function renderScene(
     targetReticleTimer: number;
     targetReticleHostile: boolean;
   },
+  lang: LanguageCode,
   now: number
 ): void {
+  const myFaction = state.controlledFaction || 'player';
   const palette = BIOME_PALETTES[state.biome] ?? BIOME_PALETTES.meadow;
 
   ctx.fillStyle = '#E0D9C8';
@@ -1092,7 +1277,7 @@ function renderScene(
 
   // Player Territory Perimeter Hint & Resource-Synergy Circles during Build Mode
   if (state.activeBuildMode && state.phase === 'playing') {
-    const pZone = getFactionLayout(state, 'player').zoneBounds;
+    const pZone = getFactionLayout(state, myFaction).zoneBounds;
     ctx.save();
     ctx.setLineDash([16, 12]);
     ctx.strokeStyle = 'rgba(29, 78, 216, 0.45)';
@@ -1138,7 +1323,7 @@ function renderScene(
       ctx.fillStyle = '#1E3A8A';
       ctx.font = 'bold 12px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('آب', 0, 4);
+      ctx.fillText(getResourceLabel(lang, 'water'), 0, 4);
     } else if (node.kind === 'wheat') {
       ctx.fillStyle = 'rgba(217, 119, 6, 0.2)';
       ctx.beginPath();
@@ -1157,7 +1342,7 @@ function renderScene(
       ctx.fillStyle = '#78350F';
       ctx.font = 'bold 12px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('گندم', 0, 25);
+      ctx.fillText(getResourceLabel(lang, 'wheat'), 0, 25);
     } else if (node.kind === 'wood') {
       ctx.fillStyle = 'rgba(21, 128, 61, 0.18)';
       ctx.beginPath();
@@ -1179,7 +1364,7 @@ function renderScene(
       ctx.fillStyle = '#14532D';
       ctx.font = 'bold 12px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('چوب', 0, 26);
+      ctx.fillText(getResourceLabel(lang, 'wood'), 0, 26);
     } else {
       ctx.fillStyle = 'rgba(87, 83, 78, 0.22)';
       ctx.beginPath();
@@ -1194,7 +1379,7 @@ function renderScene(
       ctx.fillStyle = '#292524';
       ctx.font = 'bold 12px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('سنگ', 0, 25);
+      ctx.fillText(getResourceLabel(lang, 'stone'), 0, 25);
     }
     ctx.restore();
   }
@@ -1243,7 +1428,7 @@ function renderScene(
 
   // Selected Barracks Rally Line
   const selectedBld = state.buildings.find(
-    (b) => b.id === state.selectedBuildingId && b.faction === 'player' && b.kind === 'barracks' && b.hp > 0
+    (b) => b.id === state.selectedBuildingId && b.faction === myFaction && b.kind === 'barracks' && b.hp > 0
   );
   if (selectedBld) {
     ctx.save();
@@ -1276,14 +1461,59 @@ function renderScene(
     ctx.restore();
   }
 
+  const dict = t(lang);
+  const ownBarracksIds = state.buildings
+    .filter((bld) => bld.faction === myFaction && bld.kind === 'barracks' && bld.hp > 0)
+    .map((bld) => bld.id);
   const sortedBuildings = [...state.buildings].sort((a, b) => a.y - b.y);
   for (const b of sortedBuildings) {
+    if (b.hp <= 0) continue;
     if (b.x < visLeft - 140 || b.x > visRight + 140 || b.y < visTop - 140 || b.y > visBottom + 140) {
       continue;
     }
     const crestId = state.factionCrests?.[b.faction] ?? 'crest5';
-    const labelOverride = b.faction === 'player' ? state.demoPlayerName || 'شما' : undefined;
-    renderBuilding(ctx, b, atlas, crests[crestId], state.selectedBuildingId === b.id, now, labelOverride);
+    const labelOverride =
+      state.factionNames?.[b.faction] ||
+      (b.faction === myFaction ? state.demoPlayerName || dict.myCastle : undefined);
+    const activePact =
+      b.kind === 'castle' && b.faction !== myFaction
+        ? getActivePactBetween(state, myFaction, b.faction)
+        : undefined;
+    const pactBadge = activePact
+      ? activePact.kind === 'alliance_permanent'
+        ? dict.statusAlliance
+        : `${dict.statusPeace} ${Math.ceil(activePact.remainingSeconds)}s`
+      : undefined;
+    const barracksIndex =
+      b.kind === 'barracks' && b.faction === myFaction ? ownBarracksIds.indexOf(b.id) + 1 : undefined;
+    const barracksOrders =
+      b.kind === 'barracks' ? state.trainingQueue.filter((q) => q.barracksId === b.id) : undefined;
+    const activeOrder = barracksOrders?.[0];
+    const unitLabelForBadge = activeOrder
+      ? (() => {
+          const map: Record<UnitKind, string> = {
+            rifle_square: dict.rifleSquare,
+            rifle_diamond: dict.rifleDiamond,
+            rifle_scout: dict.rifleScout,
+            rifle_elite: dict.rifleElite,
+            tank: dict.tank,
+          };
+          return map[activeOrder.unitKind];
+        })()
+      : undefined;
+    renderBuilding(
+      ctx,
+      b,
+      atlas,
+      crests[crestId],
+      state.selectedBuildingId === b.id,
+      now,
+      labelOverride,
+      pactBadge,
+      barracksIndex && barracksIndex > 0 ? barracksIndex : undefined,
+      barracksOrders,
+      unitLabelForBadge
+    );
   }
 
   if (state.activeBuildMode && state.phase === 'playing') {
@@ -1291,7 +1521,7 @@ function renderScene(
     const valid = isValidBuildLocation(
       state,
       state.activeBuildMode,
-      'player',
+      myFaction,
       pointerState.hoverWorldX,
       pointerState.hoverWorldY
     );
@@ -1481,7 +1711,11 @@ function renderBuilding(
   crestImg: HTMLImageElement | undefined,
   isSelected: boolean,
   now: number,
-  labelOverride?: string
+  labelOverride?: string,
+  pactBadge?: string,
+  barracksIndex?: number,
+  barracksOrders?: TrainingOrder[],
+  activeUnitLabel?: string
 ): void {
   const factionColor = getFactionColor(b.faction);
   ctx.save();
@@ -1538,11 +1772,22 @@ function renderBuilding(
 
     const label = labelOverride || FACTION_META[b.faction].labelFa;
     ctx.fillStyle = factionColor;
-    ctx.fillRect(-38, b.height * 0.54, 76, 17);
+    ctx.fillRect(-44, b.height * 0.54, 88, 17);
     ctx.fillStyle = '#FFFFFF';
     ctx.font = 'bold 10px Vazirmatn, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(label.slice(0, 14), 0, b.height * 0.54 + 12);
+
+    if (pactBadge) {
+      ctx.fillStyle = '#FEF3C7';
+      ctx.strokeStyle = '#24221C';
+      ctx.lineWidth = 1.3;
+      ctx.fillRect(-46, -b.height * 0.5 - 32, 92, 16);
+      ctx.strokeRect(-46, -b.height * 0.5 - 32, 92, 16);
+      ctx.fillStyle = '#92400E';
+      ctx.font = 'bold 10px Vazirmatn, sans-serif';
+      ctx.fillText(pactBadge.slice(0, 16), 0, -b.height * 0.5 - 20);
+    }
   } else if (b.kind === 'house') {
     const drawn = drawCroppedSprite(ctx, atlas, 'house', 0, 0, b.width, b.height);
     if (!drawn) {
@@ -1576,6 +1821,39 @@ function renderBuilding(
     } else {
       ctx.fillStyle = factionColor;
       ctx.fillRect(flagX, flagY, flagW, flagH);
+    }
+
+    if (barracksIndex) {
+      ctx.save();
+      ctx.fillStyle = isSelected ? '#1D4ED8' : '#24221C';
+      ctx.fillRect(b.width * 0.5 - 24, -b.height * 0.5 + 2, 22, 15);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`#${barracksIndex}`, b.width * 0.5 - 13, -b.height * 0.5 + 13);
+      ctx.restore();
+    }
+
+    if (barracksOrders && barracksOrders.length > 0 && activeUnitLabel) {
+      const head = barracksOrders[0];
+      const pct = Math.max(0, Math.min(1, 1 - head.remainingTime / Math.max(0.1, head.totalTime)));
+      ctx.save();
+      ctx.fillStyle = '#F9F7F2';
+      ctx.strokeStyle = '#24221C';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(-46, -b.height * 0.5 - 32, 92, 18);
+      ctx.strokeRect(-46, -b.height * 0.5 - 32, 92, 18);
+      ctx.fillStyle = '#DCFCE7';
+      ctx.fillRect(-45, -b.height * 0.5 - 31, Math.round(90 * pct), 16);
+      ctx.fillStyle = '#24221C';
+      ctx.font = 'bold 10px Vazirmatn, sans-serif';
+      ctx.textAlign = 'center';
+      const txt =
+        barracksOrders.length > 1
+          ? `${activeUnitLabel} ×${barracksOrders.length}`
+          : activeUnitLabel;
+      ctx.fillText(txt.slice(0, 15), 0, -b.height * 0.5 - 19);
+      ctx.restore();
     }
   } else if (b.kind === 'farm') {
     ctx.fillStyle = '#FEF3C7';
