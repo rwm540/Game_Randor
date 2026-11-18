@@ -156,6 +156,7 @@ export interface Unit {
   vx: number;
   vy: number;
   angle: number;
+  turretAngle?: number;
   radius: number;
   hp: number;
   maxHp: number;
@@ -173,7 +174,8 @@ export interface Unit {
   arcGroupId: string | null;
   hitFlash: number;
   recoil: number;
-  koTimer: number; // >0 means playing KO fade/topple before removal
+  koTimer: number; // >0 means playing KO fade/topple/shatter/separation before removal
+  koMaxTimer?: number;
   isDead: boolean;
 }
 

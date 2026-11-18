@@ -109,11 +109,35 @@ function renderBuildingIcon(kind: BuildingKind, sprites: SpriteAtlas, className 
       }
       return <Shield className={className} />;
     }
-    case 'farm':
+    case 'farm': {
+      const thumb = sprites.farm?.dataUrl;
+      if (thumb) {
+        return (
+          <img
+            src={thumb}
+            alt="Farm"
+            referrerPolicy="no-referrer"
+            className={`${className} object-contain`}
+          />
+        );
+      }
       return <Sprout className={className} />;
+    }
     case 'quarry':
-    default:
+    default: {
+      const thumb = sprites.quarry?.dataUrl;
+      if (thumb) {
+        return (
+          <img
+            src={thumb}
+            alt="Workshop"
+            referrerPolicy="no-referrer"
+            className={`${className} object-contain`}
+          />
+        );
+      }
       return <Hammer className={className} />;
+    }
   }
 }
 

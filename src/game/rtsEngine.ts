@@ -659,6 +659,7 @@ export function createUnit(
     vx: 0,
     vy: 0,
     angle,
+    turretAngle: angle,
     radius: bp.radius,
     hp: bp.maxHp,
     maxHp: bp.maxHp,
@@ -677,6 +678,7 @@ export function createUnit(
     hitFlash: 0,
     recoil: 0,
     koTimer: 0,
+    koMaxTimer: 0,
     isDead: false,
   };
 }
@@ -2120,15 +2122,29 @@ export function stepSimulation(
       }
     }
 
+    if (u.kind === 'tank') {
+      const desiredTurret = bestTarget
+        ? Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x)
+        : u.angle;
+      const curTurret = u.turretAngle ?? u.angle;
+      const diff = Math.atan2(Math.sin(desiredTurret - curTurret), Math.cos(desiredTurret - curTurret));
+      const maxTurn = dt * 5.2;
+      u.turretAngle = Math.abs(diff) <= maxTurn ? desiredTurret : curTurret + Math.sign(diff) * maxTurn;
+    }
+
     if (u.windupTimer > 0) {
       u.windupTimer -= dt;
       if (u.windupTimer <= 0 && bestTarget) {
         const aimAngle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
-        u.angle = aimAngle;
-        const muzzleDist = u.radius + 10;
+        if (u.kind === 'tank') {
+          u.turretAngle = aimAngle;
+        } else {
+          u.angle = aimAngle;
+        }
+        const muzzleDist = u.kind === 'tank' ? u.radius + 22 : u.radius + 10;
         const mx = u.x + Math.cos(aimAngle) * muzzleDist;
         const my = u.y + Math.sin(aimAngle) * muzzleDist;
-        const projSpeed = u.kind === 'tank' ? 460 : 540;
+        const projSpeed = u.kind === 'tank' ? 470 : 540;
         const dmgScale = 0.8 + eff * 0.2;
         const proj: Projectile = {
           id: nextId(state, 'prj'),
@@ -2139,7 +2155,7 @@ export function stepSimulation(
           vx: Math.cos(aimAngle) * projSpeed,
           vy: Math.sin(aimAngle) * projSpeed,
           damage: Math.round(u.damage * dmgScale),
-          radius: u.kind === 'tank' ? 6 : 3.8,
+          radius: u.kind === 'tank' ? 7 : 3.8,
           ttl: 1.4,
           targetX: bestTarget.x,
           targetY: bestTarget.y,
@@ -2150,7 +2166,11 @@ export function stepSimulation(
         events.push({ type: u.kind === 'tank' ? 'cannon' : 'rifle', x: mx, y: my });
       }
     } else if (bestTarget && bestDist <= u.range + bestTarget.radius) {
-      u.angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+      if (u.kind === 'tank') {
+        u.turretAngle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+      } else {
+        u.angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+      }
       u.vx *= 0.7;
       u.vy *= 0.7;
       if (u.fireCooldown <= 0) {
@@ -2211,6 +2231,33 @@ export function stepSimulation(
     u.y = Math.max(30, Math.min(state.worldHeight - 30, u.y));
   }
 
+  const markUnitDestroyed = (u: Unit, attackerFaction: Faction, triggerExplosion: boolean) => {
+    const koDuration = u.kind === 'tank' ? 1.65 : 0.85;
+    u.hp = 0;
+    u.isDead = true;
+    u.koTimer = koDuration;
+    u.koMaxTimer = koDuration;
+    u.vx = 0;
+    u.vy = 0;
+
+    // Combat kills never mint in-game dollars (dollars only come from Market resource sales)
+    if (attackerFaction === state.controlledFaction && u.faction !== state.controlledFaction) {
+      state.stats.enemyUnitsDefeated += 1;
+      if (state.mode === 'live') {
+        state.pendingLiveCoinsToCredit += 1;
+        state.stats.liveCoinsEarned += 1;
+        events.push({ type: 'coin', x: u.x, y: u.y });
+      }
+    }
+    state.hitstopTimer = Math.max(state.hitstopTimer, u.kind === 'tank' ? 0.055 : 0.035);
+    state.cameraShake = Math.min(1, state.cameraShake + (u.kind === 'tank' ? 0.48 : 0.32));
+    spawnBurst(particles, u.x, u.y, u.kind === 'tank' ? 28 : 16, '#24221C');
+    if (triggerExplosion) {
+      spawnBurst(particles, u.x, u.y, u.kind === 'tank' ? 24 : 18, '#EA580C');
+      events.push({ type: 'explosion', x: u.x, y: u.y });
+    }
+  };
+
   // 7. Projectile Ballistics & Impacts (respects Diplomacy Pacts)
   const survivingProjectiles: Projectile[] = [];
   for (const p of state.projectiles) {
@@ -2223,11 +2270,20 @@ export function stepSimulation(
     for (const u of state.units) {
       if (u.isDead || !areFactionsHostile(state, p.faction, u.faction)) continue;
       if (Math.hypot(u.x - p.x, u.y - p.y) <= u.radius + p.radius + 4) {
-        u.hp -= p.damage;
-        u.hitFlash = 0.06;
+        const appliedDamage =
+          p.kind === 'shell'
+            ? u.kind === 'tank'
+              ? p.damage
+              : Math.max(u.hp + 10, p.damage) // 1 tank shell always destroys infantry explosively
+            : u.kind === 'tank'
+              ? Math.max(4, Math.round(p.damage * 0.42)) // tank armor deflects small-arms fire
+              : p.damage;
+
+        u.hp -= appliedDamage;
+        u.hitFlash = 0.07;
         registerFactionContact(state, u.faction, p.faction);
         const norm = Math.hypot(p.vx, p.vy) || 1;
-        const kb = p.kind === 'shell' ? 12 : 4;
+        const kb = p.kind === 'shell' ? 14 : 4;
         u.x += (p.vx / norm) * kb;
         u.y += (p.vy / norm) * kb;
         hit = true;
@@ -2235,31 +2291,37 @@ export function stepSimulation(
           particles,
           p.x,
           p.y,
-          p.kind === 'shell' ? 14 : 4,
-          p.kind === 'shell' ? '#DC2626' : '#F59E0B'
+          p.kind === 'shell' ? 22 : 4,
+          p.kind === 'shell' ? '#EA580C' : '#F59E0B'
         );
         events.push({ type: 'hit', x: p.x, y: p.y });
         if (p.kind === 'shell') {
-          state.cameraShake = Math.min(1, state.cameraShake + 0.28);
-        }
-        if (u.hp <= 0) {
-          u.hp = 0;
-          u.isDead = true;
-          u.koTimer = 0.35;
+          state.cameraShake = Math.min(1, state.cameraShake + 0.34);
+          spawnBurst(particles, p.x, p.y, 14, '#DC2626');
+          events.push({ type: 'explosion', x: p.x, y: p.y });
 
-          // Combat kills never mint in-game dollars (dollars only come from Market resource sales)
-          if (p.faction === state.controlledFaction && u.faction !== state.controlledFaction) {
-            state.stats.enemyUnitsDefeated += 1;
-            if (state.mode === 'live') {
-              state.pendingLiveCoinsToCredit += 1;
-              state.stats.liveCoinsEarned += 1;
-              events.push({ type: 'coin', x: u.x, y: u.y });
+          // Explosive blast wave hits tightly clustered nearby hostiles
+          const blastRadius = 42;
+          for (const splashTarget of state.units) {
+            if (
+              splashTarget.id === u.id ||
+              splashTarget.isDead ||
+              !areFactionsHostile(state, p.faction, splashTarget.faction)
+            ) {
+              continue;
+            }
+            const sd = Math.hypot(splashTarget.x - p.x, splashTarget.y - p.y);
+            if (sd <= blastRadius) {
+              splashTarget.hp -= splashTarget.kind !== 'tank' && sd <= 30 ? splashTarget.hp + 10 : Math.round(p.damage * 0.45);
+              splashTarget.hitFlash = 0.07;
+              if (splashTarget.hp <= 0) {
+                markUnitDestroyed(splashTarget, p.faction, false);
+              }
             }
           }
-          state.hitstopTimer = Math.max(state.hitstopTimer, 0.035);
-          state.cameraShake = Math.min(1, state.cameraShake + 0.35);
-          spawnBurst(particles, u.x, u.y, 16, '#24221C');
-          events.push({ type: 'explosion', x: u.x, y: u.y });
+        }
+        if (u.hp <= 0) {
+          markUnitDestroyed(u, p.faction, p.kind !== 'shell' || u.kind === 'tank');
         }
         break;
       }

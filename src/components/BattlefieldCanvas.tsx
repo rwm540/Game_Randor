@@ -106,8 +106,18 @@ interface BattlefieldCanvasProps {
   cameraRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>;
 }
 
-const PARTICLE_POOL_SIZE = 280;
+const PARTICLE_POOL_SIZE = 320;
 const POPUP_POOL_SIZE = 44;
+const EXPLOSION_POOL_SIZE = 28;
+
+interface ExplosionWave {
+  active: boolean;
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+}
 
 function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: number) {
   const aspect = worldH / Math.max(1, worldW);
@@ -279,6 +289,15 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       color: '#15803D',
       life: 0,
       maxLife: 1,
+    }));
+
+    const explosions: ExplosionWave[] = Array.from({ length: EXPLOSION_POOL_SIZE }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      life: 0,
+      maxLife: 0.42,
+      maxRadius: 46,
     }));
 
     const keysPressed = new Set<string>();
@@ -936,7 +955,18 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
             gameAudio.playCoin();
             spawnPopup(popups, ev.x, ev.y - 18, '+$0.50', '#15803D');
           } else if (ev.type === 'explosion') {
-            spawnPopup(popups, ev.x, ev.y - 14, '💥', '#B91C1C');
+            for (let ei = 0; ei < explosions.length; ei++) {
+              const ex = explosions[ei];
+              if (!ex.active) {
+                ex.active = true;
+                ex.x = ev.x;
+                ex.y = ev.y;
+                ex.life = 0.42;
+                ex.maxLife = 0.42;
+                ex.maxRadius = 46;
+                break;
+              }
+            }
           } else if (ev.type === 'victory') gameAudio.playFanfare(true);
           else if (ev.type === 'defeat') gameAudio.playFanfare(false);
         }
@@ -958,6 +988,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         if (!fp.active) continue;
         fp.life -= dt;
         if (fp.life <= 0) fp.active = false;
+      }
+
+      for (let i = 0; i < explosions.length; i++) {
+        const ex = explosions[i];
+        if (!ex.active) continue;
+        ex.life -= dt;
+        if (ex.life <= 0) ex.active = false;
       }
 
       if (pointerState.targetReticleTimer > 0) {
@@ -995,6 +1032,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         cameraRef.current,
         particles,
         popups,
+        explosions,
         pointerState,
         langRef.current,
         now
@@ -1133,6 +1171,7 @@ function renderScene(
   cam: { x: number; y: number; zoom: number },
   particles: Particle[],
   popups: FloatingPopup[],
+  explosions: ExplosionWave[],
   pointerState: {
     isDraggingMarquee: boolean;
     dragStartScreenX: number;
@@ -1557,13 +1596,36 @@ function renderScene(
     ctx.save();
     const color = getFactionColor(p.faction);
     if (p.kind === 'shell') {
-      ctx.fillStyle = color;
+      const shellAngle = Math.atan2(p.vy, p.vx);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(shellAngle);
+
+      // Fiery propellant streak behind shell
+      const trailGrad = ctx.createLinearGradient(-26, 0, -4, 0);
+      trailGrad.addColorStop(0, 'rgba(234, 88, 12, 0)');
+      trailGrad.addColorStop(1, 'rgba(251, 146, 60, 0.88)');
+      ctx.fillStyle = trailGrad;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.moveTo(-26, 0);
+      ctx.lineTo(-5, -3.5);
+      ctx.lineTo(-5, 3.5);
+      ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+
+      const shellSprite = atlas.tank_shell;
+      if (shellSprite) {
+        const shellLen = 28;
+        const shellThick = shellLen * (shellSprite.height / Math.max(1, shellSprite.width));
+        ctx.drawImage(shellSprite.canvas, -shellLen * 0.5, -shellThick * 0.5, shellLen, shellThick);
+      } else {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#24221C';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     } else {
       ctx.fillStyle = '#F9F7F2';
       ctx.strokeStyle = color;
@@ -1573,6 +1635,35 @@ function renderScene(
       ctx.fill();
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  for (let i = 0; i < explosions.length; i++) {
+    const ex = explosions[i];
+    if (!ex.active) continue;
+    const progress = 1 - Math.max(0, ex.life / ex.maxLife);
+    const radius = 10 + progress * ex.maxRadius;
+    const alpha = Math.max(0, 1 - progress);
+    ctx.save();
+    ctx.translate(ex.x, ex.y);
+    ctx.globalAlpha = alpha * 0.45;
+    ctx.fillStyle = '#FB923C';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.strokeStyle = '#EA580C';
+    ctx.lineWidth = Math.max(1.5, 5 * alpha);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = alpha * 0.9;
+    ctx.fillStyle = '#FEF08A';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.35 * (1 - progress * 0.5), 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -1721,12 +1812,19 @@ function renderBuilding(
   ctx.save();
   ctx.translate(b.x, b.y);
 
-  ctx.strokeStyle = '#24221C';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(-b.width * 0.68, b.height * 0.5);
-  ctx.lineTo(b.width * 0.68, b.height * 0.5);
-  ctx.stroke();
+  if (b.kind === 'farm' || b.kind === 'quarry') {
+    ctx.fillStyle = 'rgba(36, 34, 28, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(0, b.height * 0.34, b.width * 0.46, b.height * 0.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-b.width * 0.68, b.height * 0.5);
+    ctx.lineTo(b.width * 0.68, b.height * 0.5);
+    ctx.stroke();
+  }
 
   if (isSelected) {
     ctx.strokeStyle = factionColor;
@@ -1856,28 +1954,23 @@ function renderBuilding(
       ctx.restore();
     }
   } else if (b.kind === 'farm') {
-    ctx.fillStyle = '#FEF3C7';
-    ctx.strokeStyle = '#92400E';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
-    ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
-    ctx.fillStyle = '#2563EB';
-    ctx.beginPath();
-    ctx.arc(-14, 0, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#D97706';
-    ctx.fillRect(6, -16, 20, 32);
+    const drawn = drawCroppedSprite(ctx, atlas, 'farm', 0, 0, b.width, b.height);
+    if (!drawn) {
+      ctx.fillStyle = '#FEF3C7';
+      ctx.strokeStyle = '#92400E';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+      ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+    }
   } else if (b.kind === 'quarry') {
-    ctx.fillStyle = '#E7E5E4';
-    ctx.strokeStyle = '#44403C';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
-    ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
-    ctx.fillStyle = '#78350F';
-    ctx.fillRect(-24, -14, 22, 12);
-    ctx.fillRect(-24, 4, 22, 12);
-    ctx.fillStyle = '#57534E';
-    ctx.fillRect(6, -12, 20, 24);
+    const drawn = drawCroppedSprite(ctx, atlas, 'quarry', 0, 0, b.width, b.height);
+    if (!drawn) {
+      ctx.fillStyle = '#E7E5E4';
+      ctx.strokeStyle = '#44403C';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+      ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+    }
   }
 
   if (b.hitFlash > 0) {
@@ -1894,6 +1987,15 @@ function renderBuilding(
   ctx.restore();
 }
 
+function hashUnitSeed(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967295;
+}
+
 function renderUnit(
   ctx: CanvasRenderingContext2D,
   u: Unit,
@@ -1904,10 +2006,144 @@ function renderUnit(
   ctx.save();
   ctx.translate(u.x, u.y);
 
-  if (u.isDead) {
-    const fade = Math.max(0, u.koTimer / 0.35);
+  // Dead infantry shatter into flying pieces from their SVG sprite
+  if (u.isDead && u.kind !== 'tank') {
+    const maxKo = u.koMaxTimer || 0.85;
+    const progress = Math.max(0, Math.min(1, 1 - u.koTimer / maxKo));
+    const fade = Math.max(0, 1 - Math.pow(progress, 1.55));
+    const sprite = atlas[u.kind];
+    const seed = hashUnitSeed(u.id);
+
+    ctx.globalAlpha = fade * 0.35;
+    ctx.fillStyle = '#B91C1C';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, u.radius * (0.9 + progress * 0.5), u.radius * 0.48, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.globalAlpha = fade;
-    ctx.scale(1 + (1 - fade) * 0.25, fade);
+    if (sprite) {
+      const spriteSize = 38;
+      const drawW = spriteSize;
+      const drawH = spriteSize * 1.15;
+      const cols = 2;
+      const rows = 3;
+      const srcPieceW = sprite.canvas.width / cols;
+      const srcPieceH = sprite.canvas.height / rows;
+      const dstPieceW = drawW / cols;
+      const dstPieceH = drawH / rows;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const idx = r * cols + c;
+          const pieceAngle = u.angle + (c === 0 ? -1 : 1) * 0.9 + (r - 1) * 0.85 + seed * 2.4 + idx * 0.45;
+          const speedDist = 20 + ((idx * 17 + Math.round(seed * 29)) % 24);
+          const dist = speedDist * progress;
+          const spin = (idx % 2 === 0 ? 1 : -1) * progress * (2.6 + (idx % 3) * 0.9);
+          const ox = (c - 0.5) * dstPieceW;
+          const oy = (r - 1) * dstPieceH;
+
+          ctx.save();
+          ctx.translate(Math.cos(pieceAngle) * dist, Math.sin(pieceAngle) * dist - Math.sin(progress * Math.PI) * 10);
+          ctx.rotate(u.angle + Math.PI * 0.5 + spin);
+          ctx.drawImage(
+            sprite.canvas,
+            c * srcPieceW,
+            r * srcPieceH,
+            srcPieceW,
+            srcPieceH,
+            ox - dstPieceW * 0.5,
+            oy - dstPieceH * 0.5,
+            dstPieceW,
+            dstPieceH
+          );
+          ctx.restore();
+        }
+      }
+    } else {
+      for (let i = 0; i < 5; i++) {
+        const a = seed * Math.PI * 2 + (i * Math.PI * 2) / 5;
+        ctx.fillStyle = '#24221C';
+        ctx.fillRect(Math.cos(a) * progress * 24 - 4, Math.sin(a) * progress * 24 - 4, 8, 8);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Dead tank: turns charred black & turret blows off in a spinning ballistic separation arc
+  if (u.isDead && u.kind === 'tank') {
+    const maxKo = u.koMaxTimer || 1.65;
+    const progress = Math.max(0, Math.min(1, 1 - u.koTimer / maxKo));
+    const fade = progress > 0.72 ? Math.max(0, (1 - progress) / 0.28) : 1;
+    const seed = hashUnitSeed(u.id);
+    const hull = atlas.tank_hull;
+    const turret = atlas.tank_turret;
+    const turretAngle = u.turretAngle ?? u.angle;
+
+    ctx.globalAlpha = fade;
+    if (hull && turret) {
+      const hullW = 68;
+      const hullH = hullW * (hull.height / Math.max(1, hull.width));
+      const ringLocalX = ((hull.pivotX ?? 0.55) - 0.5) * hullW;
+      const ringLocalY = ((hull.pivotY ?? 0.5) - 0.5) * hullH;
+      const turretScale = (hullW / Math.max(1, hull.width)) * 0.78;
+      const turretW = turret.width * turretScale;
+      const turretH = turret.height * turretScale;
+      const tpX = (turret.pivotX ?? 0.3) * turretW;
+      const tpY = (turret.pivotY ?? 0.5) * turretH;
+
+      // Hull slides back slightly and chars pure black
+      const hullSlide = Math.min(1, progress * 2.2) * 8;
+      ctx.save();
+      ctx.translate(-Math.cos(u.angle) * hullSlide, -Math.sin(u.angle) * hullSlide);
+      ctx.rotate(u.angle + (seed - 0.5) * 0.16 * progress);
+
+      ctx.fillStyle = '#0B0A08';
+      ctx.beginPath();
+      ctx.arc(ringLocalX, ringLocalY, hullW * 0.145, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.drawImage(hull.charredCanvas ?? hull.canvas, -hullW * 0.5, -hullH * 0.5, hullW, hullH);
+      ctx.restore();
+
+      // World position of hull ring at blowoff
+      const cosH = Math.cos(u.angle);
+      const sinH = Math.sin(u.angle);
+      const startRingX = cosH * ringLocalX - sinH * ringLocalY;
+      const startRingY = sinH * ringLocalX + cosH * ringLocalY;
+
+      // Turret pops upward and flies outward & spins while blackened
+      const flyAngle = turretAngle + (seed - 0.5) * 2.1 + 0.55;
+      const flyEase = 1 - Math.pow(1 - Math.min(1, progress * 1.15), 2);
+      const sepDist = 54 * flyEase;
+      const arcLift = Math.sin(Math.min(1, progress * 1.25) * Math.PI) * 30;
+      const turretSpin = (seed > 0.5 ? 1 : -1) * flyEase * 3.1;
+      const tx = startRingX + Math.cos(flyAngle) * sepDist;
+      const ty = startRingY + Math.sin(flyAngle) * sepDist - arcLift;
+
+      // Ground drop shadow under flying turret
+      ctx.save();
+      ctx.globalAlpha = fade * 0.35;
+      ctx.fillStyle = '#09090B';
+      ctx.beginPath();
+      ctx.ellipse(startRingX + Math.cos(flyAngle) * sepDist, startRingY + Math.sin(flyAngle) * sepDist + 6, 16, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.rotate(turretAngle + turretSpin);
+      ctx.scale(1 + arcLift * 0.006, 1 + arcLift * 0.006);
+      ctx.drawImage(turret.charredCanvas ?? turret.canvas, -tpX, -tpY, turretW, turretH);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#111111';
+      ctx.beginPath();
+      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
   }
 
   if (isSelected && !u.isDead) {
@@ -1932,25 +2168,79 @@ function renderUnit(
     ctx.stroke();
   }
 
-  ctx.save();
-  const recoilShift = -u.recoil * 4;
-  ctx.rotate(u.angle + Math.PI * 0.5);
-  ctx.translate(0, -recoilShift);
-  const spriteSize = u.kind === 'tank' ? 54 : 38;
-  const drawn = drawCroppedSprite(ctx, atlas, u.kind, 0, 0, spriteSize, spriteSize * 1.15);
-  if (!drawn) {
-    ctx.fillStyle = u.kind === 'tank' ? '#15803D' : '#24221C';
-    ctx.beginPath();
-    ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
-    ctx.fill();
+  if (u.kind === 'tank') {
+    const hull = atlas.tank_hull;
+    const turret = atlas.tank_turret;
+    const turretAngle = u.turretAngle ?? u.angle;
+    const recoilShift = -u.recoil * 5;
+
+    if (hull && turret) {
+      const hullW = 68;
+      const hullH = hullW * (hull.height / Math.max(1, hull.width));
+      const ringLocalX = ((hull.pivotX ?? 0.55) - 0.5) * hullW;
+      const ringLocalY = ((hull.pivotY ?? 0.5) - 0.5) * hullH;
+      const turretScale = (hullW / Math.max(1, hull.width)) * 0.78;
+      const turretW = turret.width * turretScale;
+      const turretH = turret.height * turretScale;
+      const tpX = (turret.pivotX ?? 0.3) * turretW;
+      const tpY = (turret.pivotY ?? 0.5) * turretH;
+
+      // Hull layer (tracks + armor chassis)
+      ctx.save();
+      ctx.rotate(u.angle);
+      ctx.fillStyle = '#1E211A';
+      ctx.beginPath();
+      ctx.arc(ringLocalX, ringLocalY, hullW * 0.145, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.drawImage(hull.canvas, -hullW * 0.5, -hullH * 0.5, hullW, hullH);
+      ctx.restore();
+
+      // Connected Turret anchored cleanly onto the hull turret ring
+      const cosH = Math.cos(u.angle);
+      const sinH = Math.sin(u.angle);
+      const ringWorldX = cosH * ringLocalX - sinH * ringLocalY;
+      const ringWorldY = sinH * ringLocalX + cosH * ringLocalY;
+
+      ctx.save();
+      ctx.translate(ringWorldX, ringWorldY);
+      ctx.rotate(turretAngle);
+      ctx.translate(recoilShift, 0);
+      ctx.drawImage(turret.canvas, -tpX, -tpY, turretW, turretH);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#3F4D28';
+      ctx.beginPath();
+      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (u.hitFlash > 0) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.beginPath();
+      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    ctx.save();
+    const recoilShift = -u.recoil * 4;
+    ctx.rotate(u.angle + Math.PI * 0.5);
+    ctx.translate(0, -recoilShift);
+    const spriteSize = 38;
+    const drawn = drawCroppedSprite(ctx, atlas, u.kind, 0, 0, spriteSize, spriteSize * 1.15);
+    if (!drawn) {
+      ctx.fillStyle = '#24221C';
+      ctx.beginPath();
+      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (u.hitFlash > 0) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+      ctx.beginPath();
+      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
-  if (u.hitFlash > 0) {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.beginPath();
-    ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
 
   if ((u.hp < u.maxHp || isSelected) && !u.isDead) {
     const bw = u.kind === 'tank' ? 36 : 24;

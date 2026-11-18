@@ -10,6 +10,7 @@ import {
   canSignDiplomacy,
   clearUnitSelection,
   createInitialMatchState,
+  createUnit,
   findFriendlyUnitAt,
   getArenaDimensions,
   getFactionLayout,
@@ -22,6 +23,7 @@ import {
   stepSimulation,
   tradeWithSystemMarket,
 } from './rtsEngine';
+import { UNIT_BLUEPRINTS } from './economy';
 
 test('giant arena dimensions scale across enemy counts with expanded resources and trees', () => {
   assert.deepEqual(getArenaDimensions(3), { width: 5200, height: 3200 });
@@ -675,4 +677,138 @@ test('match ends immediately in defeat when my castle is destroyed even if rival
   stepSimulation(state, 0.03);
   assert.equal(state.phase, 'gameover');
   assert.equal(state.outcome, 'defeat');
+});
+
+test('infantry vs infantry kills in 3 bullets and enters shatter KO timer', () => {
+  const state = createInitialMatchState('playing', 'demo', 'RifleDuel', 3, { mapSeed: 40401 });
+  const target = createUnit(state, 'rifle_square', 'enemy_1', 2500, 1600);
+  state.units.push(target);
+
+  const bulletDmg = UNIT_BLUEPRINTS.rifle_square.damage;
+  assert.equal(target.hp, 85);
+  assert.equal(bulletDmg, 31);
+
+  for (let shot = 1; shot <= 2; shot++) {
+    state.projectiles.push({
+      id: `b_${shot}`,
+      faction: 'player',
+      kind: 'bullet',
+      x: target.x,
+      y: target.y,
+      vx: 0,
+      vy: 0,
+      damage: bulletDmg,
+      radius: 4,
+      ttl: 1,
+      targetX: target.x,
+      targetY: target.y,
+    });
+    stepSimulation(state, 0.03);
+    assert.equal(target.isDead, false, `Infantry must survive bullet #${shot}`);
+  }
+
+  state.projectiles.push({
+    id: 'b_3',
+    faction: 'player',
+    kind: 'bullet',
+    x: target.x,
+    y: target.y,
+    vx: 0,
+    vy: 0,
+    damage: bulletDmg,
+    radius: 4,
+    ttl: 1,
+    targetX: target.x,
+    targetY: target.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.equal(target.isDead, true, 'Infantry must die on 3rd rifle bullet');
+  assert.equal(target.hp, 0);
+  assert.ok((target.koMaxTimer ?? 0) >= 0.8, 'Infantry should trigger shatter KO duration');
+});
+
+test('tank shell destroys infantry in 1 explosive hit with splash, while tank vs tank requires multiple shells', () => {
+  const state = createInitialMatchState('playing', 'demo', 'TankShellTest', 3, { mapSeed: 40402 });
+  const infantryTarget = createUnit(state, 'rifle_elite', 'enemy_1', 2600, 1500);
+  const clusteredInfantry = createUnit(state, 'rifle_square', 'enemy_1', 2618, 1510);
+  const enemyTank = createUnit(state, 'tank', 'enemy_1', 2900, 1500);
+  state.units.push(infantryTarget, clusteredInfantry, enemyTank);
+
+  // 1 tank shell vs full-HP elite infantry => instant 1-shot kill + splash blast + explosion event
+  state.projectiles.push({
+    id: 'shell_vs_inf',
+    faction: 'player',
+    kind: 'shell',
+    x: infantryTarget.x,
+    y: infantryTarget.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.tank.damage,
+    radius: 7,
+    ttl: 1,
+    targetX: infantryTarget.x,
+    targetY: infantryTarget.y,
+  });
+  const { events } = stepSimulation(state, 0.03);
+  assert.equal(infantryTarget.isDead, true, '1 tank shell must destroy infantry immediately');
+  assert.equal(infantryTarget.hp, 0);
+  assert.equal(clusteredInfantry.isDead, true, 'Explosive splash should destroy tightly clustered infantry');
+  assert.ok(events.some((e) => e.type === 'explosion'), 'Tank shell impact on infantry must trigger explosion event');
+
+  // Bullet vs tank should be armor-deflected and NOT 3-shot the tank
+  state.projectiles.push({
+    id: 'bullet_vs_tank',
+    faction: 'player',
+    kind: 'bullet',
+    x: enemyTank.x,
+    y: enemyTank.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.rifle_elite.damage,
+    radius: 4,
+    ttl: 1,
+    targetX: enemyTank.x,
+    targetY: enemyTank.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.ok(enemyTank.hp > 315, `Tank armor should deflect small-arms fire (hp=${enemyTank.hp})`);
+  enemyTank.hp = UNIT_BLUEPRINTS.tank.maxHp;
+
+  // Tank vs tank: survives 1..4 shells, destroyed on 5th shell with blackened separation timer
+  for (let s = 1; s <= 4; s++) {
+    state.projectiles.push({
+      id: `tank_shell_${s}`,
+      faction: 'player',
+      kind: 'shell',
+      x: enemyTank.x,
+      y: enemyTank.y,
+      vx: 0,
+      vy: 0,
+      damage: UNIT_BLUEPRINTS.tank.damage,
+      radius: 7,
+      ttl: 1,
+      targetX: enemyTank.x,
+      targetY: enemyTank.y,
+    });
+    stepSimulation(state, 0.03);
+    assert.equal(enemyTank.isDead, false, `Enemy tank must survive shell #${s}`);
+  }
+
+  state.projectiles.push({
+    id: 'tank_shell_5',
+    faction: 'player',
+    kind: 'shell',
+    x: enemyTank.x,
+    y: enemyTank.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.tank.damage,
+    radius: 7,
+    ttl: 1,
+    targetX: enemyTank.x,
+    targetY: enemyTank.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.equal(enemyTank.isDead, true, 'Enemy tank should be destroyed after 5 shells');
+  assert.ok((enemyTank.koMaxTimer ?? 0) >= 1.5, 'Tank should enter extended blackened turret-separation KO animation');
 });
