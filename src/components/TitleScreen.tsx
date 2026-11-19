@@ -14,6 +14,8 @@ import {
   TrendingDown,
   User,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
 } from 'lucide-react';
 import { CREST_OPTIONS, getCrestOption } from '../game/crests';
@@ -48,10 +50,12 @@ interface TitleScreenProps {
   market: CoinMarketState;
   polygonConfig: PolygonConfigInfo;
   selectedCrest: CrestId;
+  muted: boolean;
   openRooms: MultiplayerRoomSummary[];
   currentRoom: MultiplayerRoomSummary | null;
   mpError: string | null;
   onSelectCrest: (crest: CrestId) => void;
+  onToggleMute: () => void;
   onConnectWallet: (
     username: string,
     providerChoice: 'metamask' | 'trustwallet',
@@ -80,10 +84,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   market,
   polygonConfig,
   selectedCrest,
+  muted,
   openRooms,
   currentRoom,
   mpError,
   onSelectCrest,
+  onToggleMute,
   onConnectWallet,
   onDisconnectWallet,
   onPayPolygonWithExtension,
@@ -319,7 +325,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <strong>{dict.platformTag}</strong>
                 </span>
               </div>
-              <PWAInstallButton />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="title-mute-btn"
+                  aria-label={muted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
+                  onClick={onToggleMute}
+                  className="w-8 h-8 flex items-center justify-center bg-white hover:bg-[#EDE7DA] border border-[#24221C] shadow-[2px_2px_0px_#24221C] text-[#24221C] cursor-pointer"
+                  style={{ borderRadius: '6px' }}
+                >
+                  {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+                <PWAInstallButton />
+              </div>
             </div>
           </div>
 
@@ -446,7 +464,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <div className="flex items-center gap-1.5">
                   <img src={COIN_ICON_SRC} alt="$" className="w-4 h-4 shrink-0" />
                   <span>{dict.tank}:</span>
-                  <span dir="ltr" className="font-bold">$25,000</span>
+                  <span dir="ltr" className="font-bold">$50,000</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <img src={COIN_ICON_SRC} alt="$" className="w-4 h-4 shrink-0" />

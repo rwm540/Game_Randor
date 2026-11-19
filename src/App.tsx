@@ -18,12 +18,14 @@ import {
   breakDiplomacyPact,
   clampEnemyCount,
   createInitialMatchState,
+  demolishBuilding,
   deployCoinSupplyDrop,
   getFactionLayout,
   queueUnitTraining,
   rollRandomLiveEnemyCount,
   signDiplomacyPact,
   tradeWithSystemMarket,
+  transferUnitsToAlliedBase,
 } from './game/rtsEngine';
 import { CrestAtlas, SpriteAtlas, loadCrestAtlas, loadSpriteAtlas } from './game/sprites';
 import { generateRandomMapSeed } from './game/terrain';
@@ -37,6 +39,7 @@ import {
   GamePhase,
   LanguageCode,
   MarketListing,
+  MissileKind,
   MultiplayerRoomSummary,
   PactKind,
   ResourceNodeKind,
@@ -247,6 +250,7 @@ export default function App() {
         cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
         cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
         document.body.dataset.state = 'playing';
+        gameAudio.syncMenuMusic('playing');
         setPhase('playing');
         setMpError(null);
         setHud(buildHudSnapshot(nextState));
@@ -271,7 +275,20 @@ export default function App() {
 
   useEffect(() => {
     document.body.dataset.state = phase;
+    gameAudio.syncMenuMusic(phase);
   }, [phase]);
+
+  useEffect(() => {
+    const handleUnlock = () => {
+      gameAudio.unlockFromGesture();
+    };
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -338,6 +355,7 @@ export default function App() {
       cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
       cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
       document.body.dataset.state = 'playing';
+      gameAudio.syncMenuMusic('playing');
       setPhase('playing');
       setDiplomacyMarketTab(null);
       syncHudNow();
@@ -557,7 +575,71 @@ export default function App() {
   const handleSelectBuildMode = useCallback(
     (kind: BuildingKind | null) => {
       matchRef.current.activeBuildMode = kind;
-      if (kind) setTouchTool('command');
+      if (kind) {
+        matchRef.current.activeMissileKind = null;
+        setTouchTool('command');
+      }
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
+  const handleSelectMissileKind = useCallback(
+    (kind: MissileKind | null) => {
+      matchRef.current.activeMissileKind = kind;
+      if (kind) {
+        matchRef.current.activeBuildMode = null;
+        setTouchTool('command');
+      }
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
+  const handleDemolishSelectedBuilding = useCallback(() => {
+    const state = matchRef.current;
+    if (!state.selectedBuildingId) return;
+    if (state.roomCode) {
+      mpClientRef.current?.send({
+        type: 'cmd:demolish',
+        buildingId: state.selectedBuildingId,
+      });
+      return;
+    }
+    const res = demolishBuilding(state, state.selectedBuildingId, state.controlledFaction);
+    if (res.ok) {
+      gameAudio.playBuild();
+    } else if (res.reason) {
+      state.lastEventMessage = res.reason;
+      state.lastEventCounter += 1;
+    }
+    syncHudNow();
+  }, [syncHudNow]);
+
+  const handleTransferToAlliedBase = useCallback(
+    (targetBuildingId: string) => {
+      const state = matchRef.current;
+      if (state.selectedUnitIds.length === 0) return;
+      if (state.roomCode) {
+        mpClientRef.current?.send({
+          type: 'cmd:transfer',
+          unitIds: [...state.selectedUnitIds],
+          targetBuildingId,
+        });
+        return;
+      }
+      const res = transferUnitsToAlliedBase(
+        state,
+        state.selectedUnitIds,
+        targetBuildingId,
+        state.controlledFaction
+      );
+      if (res.ok) {
+        gameAudio.playBuild();
+      } else if (res.reason) {
+        state.lastEventMessage = res.reason;
+        state.lastEventCounter += 1;
+      }
       syncHudNow();
     },
     [syncHudNow]
@@ -858,14 +940,23 @@ export default function App() {
         onTogglePause={handleTogglePause}
         onToggleMute={handleToggleMute}
         onRestart={handleRestart}
-        onPlaceBuildingCmd={(kind, x, y) => {
-          mpClientRef.current?.send({ type: 'cmd:build', kind, x, y });
+        onPlaceBuildingCmd={(kind, x, y, angle, prevSegmentId) => {
+          mpClientRef.current?.send({ type: 'cmd:build', kind, x, y, angle, prevSegmentId });
         }}
         onMoveUnitsCmd={(unitIds, x, y) => {
           mpClientRef.current?.send({ type: 'cmd:move', unitIds, x, y });
         }}
         onSetRallyCmd={(buildingId, x, y) => {
           mpClientRef.current?.send({ type: 'cmd:rally', buildingId, x, y });
+        }}
+        onDemolishBuildingCmd={(buildingId) => {
+          mpClientRef.current?.send({ type: 'cmd:demolish', buildingId });
+        }}
+        onLaunchMissileCmd={(kind, x, y) => {
+          mpClientRef.current?.send({ type: 'cmd:missile', kind, x, y });
+        }}
+        onTransferUnitsCmd={(unitIds, targetBuildingId) => {
+          mpClientRef.current?.send({ type: 'cmd:transfer', unitIds, targetBuildingId });
         }}
         cameraRef={cameraRef}
       />
@@ -878,10 +969,12 @@ export default function App() {
           market={market}
           polygonConfig={polygonConfig}
           selectedCrest={selectedCrest}
+          muted={muted}
           openRooms={openRooms}
           currentRoom={currentRoom}
           mpError={mpError}
           onSelectCrest={handleSelectCrest}
+          onToggleMute={handleToggleMute}
           onConnectWallet={handleConnectWallet}
           onDisconnectWallet={handleDisconnectWallet}
           onPayPolygonWithExtension={handlePayPolygonWithExtension}
@@ -909,6 +1002,9 @@ export default function App() {
           onZoomDelta={handleZoomDelta}
           onCenterCamera={handleCenterCamera}
           onSelectBuildMode={handleSelectBuildMode}
+          onSelectMissileKind={handleSelectMissileKind}
+          onDemolishSelectedBuilding={handleDemolishSelectedBuilding}
+          onTransferToAlliedBase={handleTransferToAlliedBase}
           onSetBatchSize={handleSetBatchSize}
           onTrainUnit={handleTrainUnit}
           onCycleBarracks={handleCycleBarracks}
@@ -937,6 +1033,7 @@ export default function App() {
           onCreateP2PListing={handleCreateP2PListing}
           onBuyP2PListing={handleBuyP2PListing}
           onCancelP2PListing={handleCancelP2PListing}
+          onTransferToAlliedBase={handleTransferToAlliedBase}
           onClose={() => setDiplomacyMarketTab(null)}
         />
       )}

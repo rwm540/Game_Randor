@@ -88,6 +88,15 @@ export interface HillPatch {
   rotation: number;
 }
 
+export type RoadKind = 'weathered' | 'seamless' | 'highway';
+
+export interface RoadPath {
+  id: string;
+  kind: RoadKind;
+  width: number;
+  points: Array<{ x: number; y: number }>;
+}
+
 export type GameMode = 'demo' | 'live';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type GameOutcome = 'none' | 'victory' | 'defeat';
@@ -119,12 +128,36 @@ export type BuildingKind =
   | 'apartment'
   | 'barracks'
   | 'farm'
-  | 'quarry';
+  | 'quarry'
+  | 'wall'
+  | 'trench';
+
+export type MissileKind = 'missile_1' | 'missile_2' | 'missile_3';
+
+export interface ActiveMissile {
+  id: string;
+  kind: MissileKind;
+  faction: Faction;
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  vx: number;
+  vy: number;
+  speed: number;
+  blastRadius: number;
+  unitDamage: number;
+  buildingDamage: number;
+  progress: number;
+}
 
 export interface Building {
   id: string;
   kind: BuildingKind;
   faction: Faction;
+  name?: string;
   x: number;
   y: number;
   width: number;
@@ -135,6 +168,8 @@ export interface Building {
   rallyX: number;
   rallyY: number;
   hitFlash: number;
+  angle?: number;
+  prevSegmentId?: string | null;
 }
 
 export type UnitKind =
@@ -142,6 +177,7 @@ export type UnitKind =
   | 'rifle_diamond'  // oio_payer_2
   | 'rifle_scout'    // O_player_5
   | 'rifle_elite'    // OO_Player_6
+  | 'bomber'         // bombcharcter (توپ‌انداز / بمب‌افکن)
   | 'tank';          // tank
 
 export type UnitRole = 'skirmisher' | 'flanker' | 'spearhead' | 'defender';
@@ -172,8 +208,13 @@ export interface Unit {
   targetY: number;
   hasMoveOrder: boolean;
   arcGroupId: string | null;
+  transferTargetBuildingId?: string | null;
+  transferTargetFaction?: Faction | null;
   hitFlash: number;
   recoil: number;
+  burstRemaining?: number;
+  burstShotTimer?: number;
+  burstAimAngle?: number;
   koTimer: number; // >0 means playing KO fade/topple/shatter/separation before removal
   koMaxTimer?: number;
   isDead: boolean;
@@ -193,7 +234,7 @@ export interface TacticalArc {
 export interface Projectile {
   id: string;
   faction: Faction;
-  kind: 'bullet' | 'shell';
+  kind: 'bullet' | 'shell' | 'bomb';
   x: number;
   y: number;
   vx: number;
@@ -353,14 +394,17 @@ export interface RtsMatchState {
   units: Unit[];
   trees: TreeProp[];
   rivers: RiverPath[];
+  roads: RoadPath[];
   hills: HillPatch[];
   resourceNodes: ResourceNode[];
   projectiles: Projectile[];
+  missiles: ActiveMissile[];
   tacticalArcs: TacticalArc[];
   trainingQueue: TrainingOrder[];
   selectedUnitIds: string[];
   selectedBuildingId: string | null;
   activeBuildMode: BuildingKind | null;
+  activeMissileKind?: MissileKind | null;
   deployBatchSize: 1 | 3 | 5;
   hitstopTimer: number;
   cameraShake: number;

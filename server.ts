@@ -22,12 +22,15 @@ import {
   breakDiplomacyPact,
   clampEnemyCount,
   createInitialMatchState,
+  demolishBuilding,
   issueMoveArcCommand,
+  launchMissile,
   placeBuilding,
   queueUnitTraining,
   signDiplomacyPact,
   stepSimulation,
   tradeWithSystemMarket,
+  transferUnitsToAlliedBase,
 } from './src/game/rtsEngine';
 import { generateRandomMapSeed } from './src/game/terrain';
 import {
@@ -361,6 +364,7 @@ function buildSnapshotPayload(room: ServerRoom): MultiplayerSnapshotPayload | nu
     buildings: s.buildings,
     units: s.units,
     projectiles: s.projectiles,
+    missiles: s.missiles ?? [],
     tacticalArcs: s.tacticalArcs,
     trainingQueue: s.trainingQueue,
     factionResources: s.factionResources,
@@ -397,6 +401,7 @@ function buildInitPayload(room: ServerRoom, assignedFaction: Faction): Multiplay
     diplomacyTerms: s.diplomacyTerms,
     trees: s.trees,
     rivers: s.rivers,
+    roads: s.roads ?? [],
     hills: s.hills,
     resourceNodes: s.resourceNodes,
   };
@@ -1417,7 +1422,10 @@ async function startServer() {
       if (!room.state || room.state.phase !== 'playing') return;
 
       if (msg.type === 'cmd:build') {
-        const res = placeBuilding(room.state, msg.kind, slot.faction, msg.x, msg.y);
+        const res = placeBuilding(room.state, msg.kind, slot.faction, msg.x, msg.y, false, {
+          angle: typeof msg.angle === 'number' ? msg.angle : undefined,
+          prevSegmentId: typeof msg.prevSegmentId === 'string' ? msg.prevSegmentId : null,
+        });
         if (!res.ok && res.reason) {
           sendWs(ws, { type: 'error', message: res.reason });
         }
@@ -1457,6 +1465,26 @@ async function startServer() {
         breakDiplomacyPact(room.state, slot.faction, msg.targetFaction);
       } else if (msg.type === 'cmd:system_trade') {
         const res = tradeWithSystemMarket(room.state, slot.faction, msg.resource, msg.side, msg.quantity);
+        if (!res.ok && res.reason) {
+          sendWs(ws, { type: 'error', message: res.reason });
+        }
+      } else if (msg.type === 'cmd:demolish') {
+        const res = demolishBuilding(room.state, msg.buildingId, slot.faction);
+        if (!res.ok && res.reason) {
+          sendWs(ws, { type: 'error', message: res.reason });
+        }
+      } else if (msg.type === 'cmd:missile') {
+        const res = launchMissile(room.state, msg.kind, slot.faction, msg.x, msg.y);
+        if (!res.ok && res.reason) {
+          sendWs(ws, { type: 'error', message: res.reason });
+        }
+      } else if (msg.type === 'cmd:transfer') {
+        const res = transferUnitsToAlliedBase(
+          room.state,
+          msg.unitIds,
+          msg.targetBuildingId,
+          slot.faction
+        );
         if (!res.ok && res.reason) {
           sendWs(ws, { type: 'error', message: res.reason });
         }

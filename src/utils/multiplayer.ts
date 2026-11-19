@@ -1,4 +1,5 @@
 import {
+  ActiveMissile,
   AiDoctrine,
   Building,
   BuildingKind,
@@ -13,6 +14,7 @@ import {
   HillPatch,
   MarketListing,
   MatchStats,
+  MissileKind,
   MultiplayerRoomSummary,
   PactKind,
   Projectile,
@@ -20,6 +22,7 @@ import {
   ResourceNodeKind,
   Resources,
   RiverPath,
+  RoadPath,
   RtsMatchState,
   TacticalArc,
   TerrainBiome,
@@ -48,6 +51,7 @@ export interface MultiplayerMatchInitPayload {
   diplomacyTerms: Record<EnemyFaction, DiplomacyOfferTerms>;
   trees: TreeProp[];
   rivers: RiverPath[];
+  roads?: RoadPath[];
   hills: HillPatch[];
   resourceNodes: ResourceNode[];
 }
@@ -59,6 +63,7 @@ export interface MultiplayerSnapshotPayload {
   buildings: Building[];
   units: Unit[];
   projectiles: Projectile[];
+  missiles: ActiveMissile[];
   tacticalArcs: TacticalArc[];
   trainingQueue: TrainingOrder[];
   factionResources: Record<Faction, Resources>;
@@ -104,13 +109,16 @@ export type ClientWsMessage =
     }
   | { type: 'room:leave' }
   | { type: 'room:start' }
-  | { type: 'cmd:build'; kind: BuildingKind; x: number; y: number }
+  | { type: 'cmd:build'; kind: BuildingKind; x: number; y: number; angle?: number; prevSegmentId?: string | null }
   | { type: 'cmd:train'; kind: UnitKind; count: number; barracksId?: string | null }
   | { type: 'cmd:move'; unitIds: string[]; x: number; y: number }
   | { type: 'cmd:rally'; buildingId: string; x: number; y: number }
   | { type: 'cmd:diplomacy_sign'; targetFaction: Faction; kind: PactKind; durationMinutes?: number }
   | { type: 'cmd:diplomacy_break'; targetFaction: Faction }
-  | { type: 'cmd:system_trade'; resource: ResourceNodeKind; side: 'buy' | 'sell'; quantity: number };
+  | { type: 'cmd:system_trade'; resource: ResourceNodeKind; side: 'buy' | 'sell'; quantity: number }
+  | { type: 'cmd:demolish'; buildingId: string }
+  | { type: 'cmd:missile'; kind: MissileKind; x: number; y: number }
+  | { type: 'cmd:transfer'; unitIds: string[]; targetBuildingId: string };
 
 export function applyServerSnapshotToState(
   prev: RtsMatchState,
@@ -152,6 +160,7 @@ export function applyServerSnapshotToState(
     buildings: snap.buildings,
     units: snap.units,
     projectiles: snap.projectiles,
+    missiles: snap.missiles ?? [],
     tacticalArcs: snap.tacticalArcs,
     trainingQueue: snap.trainingQueue,
     selectedBuildingId,
@@ -202,14 +211,17 @@ export function buildMatchStateFromInit(
     units: snap.units,
     trees: init.trees,
     rivers: init.rivers,
+    roads: init.roads ?? [],
     hills: init.hills,
     resourceNodes: init.resourceNodes,
     projectiles: snap.projectiles,
+    missiles: snap.missiles ?? [],
     tacticalArcs: snap.tacticalArcs,
     trainingQueue: snap.trainingQueue,
     selectedUnitIds: [],
     selectedBuildingId: null,
     activeBuildMode: null,
+    activeMissileKind: null,
     deployBatchSize: 3,
     hitstopTimer: 0,
     cameraShake: 0,

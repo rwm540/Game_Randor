@@ -44,6 +44,7 @@ interface DiplomacyMarketModalProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onBuyP2PListing: (listing: MarketListing) => Promise<{ ok: boolean; error?: string }>;
   onCancelP2PListing: (listingId: string) => Promise<void>;
+  onTransferToAlliedBase?: (targetBuildingId: string) => void;
   onClose: () => void;
 }
 
@@ -61,6 +62,7 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   onCreateP2PListing,
   onBuyP2PListing,
   onCancelP2PListing,
+  onTransferToAlliedBase,
   onClose,
 }) => {
   const dict = t(lang);
@@ -69,7 +71,7 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   const [sysQty, setSysQty] = useState<number>(100);
   const [p2pResource, setP2pResource] = useState<ResourceNodeKind>('wood');
   const [p2pQty, setP2pQty] = useState<string>('100');
-  const [p2pPrice, setP2pPrice] = useState<string>(hud.mode === 'demo' ? '2800' : '15');
+  const [p2pPrice, setP2pPrice] = useState<string>(hud.mode === 'demo' ? '9800' : '3');
   const [marketFeedback, setMarketFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -364,16 +366,39 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
 
                       {isAlive && (
                         pact ? (
-                          <button
-                            type="button"
-                            data-testid={`break-pact-${rival.faction}`}
-                            onClick={() => onBreakPact(rival.faction)}
-                            className="w-full py-1.5 px-3 bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold border border-[#24221C] flex items-center justify-center gap-1.5 cursor-pointer"
-                            style={{ borderRadius: '5px' }}
-                          >
-                            <ShieldAlert className="w-3.5 h-3.5" />
-                            <span>{dict.breakPact}</span>
-                          </button>
+                          <div className="flex flex-col gap-1.5">
+                            {onTransferToAlliedBase &&
+                              hud.selectedUnitCount > 0 &&
+                              hud.alliedBarracks
+                                .filter((ab) => ab.faction === rival.faction)
+                                .slice(0, 2)
+                                .map((ab) => (
+                                  <button
+                                    key={ab.id}
+                                    type="button"
+                                    onClick={() => {
+                                      onTransferToAlliedBase(ab.id);
+                                      onClose();
+                                    }}
+                                    className="w-full py-1 px-2 bg-[#DBEAFE] hover:bg-[#BFDBFE] text-[#1E3A8A] text-[11px] font-bold border border-[#1D4ED8] flex items-center justify-center gap-1 cursor-pointer"
+                                    style={{ borderRadius: '5px' }}
+                                  >
+                                    <span>
+                                      {dict.transferToAllyBtn}: {ab.name} ({hud.selectedUnitCount})
+                                    </span>
+                                  </button>
+                                ))}
+                            <button
+                              type="button"
+                              data-testid={`break-pact-${rival.faction}`}
+                              onClick={() => onBreakPact(rival.faction)}
+                              className="w-full py-1.5 px-3 bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold border border-[#24221C] flex items-center justify-center gap-1.5 cursor-pointer"
+                              style={{ borderRadius: '5px' }}
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>{dict.breakPact}</span>
+                            </button>
+                          </div>
                         ) : (
                           <div className="grid grid-cols-2 gap-1.5 pt-1">
                             <button

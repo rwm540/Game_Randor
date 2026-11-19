@@ -1,12 +1,16 @@
+import { isBurstRifleUnit } from './audioCatalog';
 import { DEFAULT_CREST_ID, assignFactionCrests, isValidCrestId } from './crests';
 import {
   BUILDING_BLUEPRINTS,
+  MISSILE_BLUEPRINTS,
   UNIT_BLUEPRINTS,
   canAffordBuilding,
   canAffordUnitFull,
   computeRationEfficiency,
-  deductBuildingCost,
+  deductBuildingFull,
   deductUnitFull,
+  formatGameDollars,
+  getBuildingDollarCost,
   getSystemResourcePrices,
   getUnitDollarCost,
 } from './economy';
@@ -14,8 +18,10 @@ import {
   generateFactionLayouts,
   generateProceduralTerrain,
   generateRandomMapSeed,
+  isPointNearRoad,
 } from './terrain';
 import {
+  ActiveMissile,
   AiBuildPlan,
   AiBuildStyle,
   AiDoctrine,
@@ -30,6 +36,7 @@ import {
   Faction,
   FactionBaseLayout,
   GameMode,
+  MissileKind,
   PactKind,
   Particle,
   Projectile,
@@ -218,9 +225,21 @@ export const FACTION_META: Record<Faction, FactionMetaEntry> = {
 };
 
 export interface SimEvent {
-  type: 'rifle' | 'cannon' | 'hit' | 'explosion' | 'build' | 'train' | 'coin' | 'victory' | 'defeat';
+  type:
+    | 'rifle'
+    | 'cannon'
+    | 'missile_launch'
+    | 'hit'
+    | 'explosion'
+    | 'build'
+    | 'train'
+    | 'coin'
+    | 'victory'
+    | 'defeat';
   x: number;
   y: number;
+  unitKind?: UnitKind;
+  heavy?: boolean;
 }
 
 export interface StepResult {
@@ -610,6 +629,29 @@ export function tradeWithSystemMarket(
   return { ok: true, dollarsDelta: -cost };
 }
 
+const BASE_NAMES = [
+  'پایگاه عقاب',
+  'دژ رستم',
+  'پایگاه البرز',
+  'دژ کاوه',
+  'پایگاه توفان',
+  'پایگاه سیمرغ',
+  'دژ زاگرس',
+  'پایگاه سپهر',
+  'پایگاه آذرخش',
+  'دژ پارسیان',
+  'پادگان آرش',
+  'پایگاه خزر',
+  'دژ سهند',
+  'پایگاه شهاب',
+  'پایگاه پیروز',
+  'دژ دماوند',
+  'پادگان تندر',
+  'پایگاه سبلان',
+  'دژ مهران',
+  'پایگاه کیان',
+];
+
 export function createBuilding(
   state: RtsMatchState,
   kind: BuildingKind,
@@ -617,14 +659,29 @@ export function createBuilding(
   x: number,
   y: number,
   buildProgress = 1,
-  dirOverride?: { dirX: number; dirY: number }
+  dirOverride?: { dirX: number; dirY: number },
+  customName?: string,
+  lineOpts?: { angle?: number; prevSegmentId?: string | null }
 ): Building {
   const bp = BUILDING_BLUEPRINTS[kind];
   const meta = dirOverride ?? getFactionLayout(state, faction);
+  const id = nextId(state, 'bld');
+  const ownBarracksCount =
+    kind === 'barracks'
+      ? state.buildings.filter((b) => b.faction === faction && b.kind === 'barracks').length
+      : 0;
+  const factionSeedOffset = faction === 'player' ? 0 : faction.charCodeAt(faction.length - 1);
+  const assignedName =
+    customName ??
+    (kind === 'barracks'
+      ? BASE_NAMES[(ownBarracksCount * 3 + factionSeedOffset + state.nextIdCounter) % BASE_NAMES.length]
+      : undefined);
+
   return {
-    id: nextId(state, 'bld'),
+    id,
     kind,
     faction,
+    name: assignedName,
     x,
     y,
     width: bp.width,
@@ -635,6 +692,8 @@ export function createBuilding(
     rallyX: Math.max(90, Math.min(state.worldWidth - 90, x + meta.dirX * 210)),
     rallyY: Math.max(90, Math.min(state.worldHeight - 90, y + meta.dirY * 130)),
     hitFlash: 0,
+    angle: lineOpts?.angle,
+    prevSegmentId: lineOpts?.prevSegmentId ?? null,
   };
 }
 
@@ -668,7 +727,7 @@ export function createUnit(
     fireCooldown: Math.random() * 0.25,
     fireRate: bp.fireRate,
     windupTimer: 0,
-    windupDuration: kind === 'tank' ? 0.38 : 0.12,
+    windupDuration: kind === 'tank' ? 0.38 : kind === 'bomber' ? 0.24 : 0.12,
     pendingTargetId: null,
     speed: bp.speed,
     targetX: x,
@@ -891,14 +950,17 @@ export function createInitialMatchState(
     units: [],
     trees: terrain.trees,
     rivers: terrain.rivers,
+    roads: terrain.roads,
     hills: terrain.hills,
     resourceNodes: terrain.resourceNodes,
     projectiles: [],
+    missiles: [],
     tacticalArcs: [],
     trainingQueue: [],
     selectedUnitIds: [],
     selectedBuildingId: null,
     activeBuildMode: null,
+    activeMissileKind: null,
     deployBatchSize: 3,
     hitstopTimer: 0,
     cameraShake: 0,
@@ -967,7 +1029,7 @@ export function isValidBuildLocation(
   y: number
 ): boolean {
   const bp = BUILDING_BLUEPRINTS[kind];
-  const margin = 72;
+  const margin = 64;
   if (x < margin || x > state.worldWidth - margin || y < margin || y > state.worldHeight - margin) {
     return false;
   }
@@ -975,25 +1037,34 @@ export function isValidBuildLocation(
   const layout = getFactionLayout(state, faction);
   const bounds = layout.zoneBounds;
 
-  // Both human and AI factions can expand smoothly inside their zone OR within 540px of any living friendly building
+  // Allow expansion inside home zone OR within 720px of any living friendly structure
   const inHomeTerritory =
     x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
   const nearFriendly = state.buildings.some(
-    (b) => b.faction === faction && b.hp > 0 && Math.hypot(b.x - x, b.y - y) <= 540
+    (b) => b.faction === faction && b.hp > 0 && Math.hypot(b.x - x, b.y - y) <= 720
   );
   if (!inHomeTerritory && !nearFriendly) return false;
 
   for (const n of state.resourceNodes) {
     if (n.remaining <= 0) continue;
-    if (Math.hypot(n.x - x, n.y - y) < n.radius + 26) {
+    if (Math.hypot(n.x - x, n.y - y) < n.radius + 22) {
       return false;
     }
   }
 
   for (const b of state.buildings) {
     if (b.hp <= 0) continue;
-    const minDx = (b.width + bp.width) * 0.56;
-    const minDy = (b.height + bp.height) * 0.56;
+    const isLineFort = (kind === 'wall' || kind === 'trench') && (b.kind === 'wall' || b.kind === 'trench');
+    if (isLineFort) {
+      // Allow smooth continuous road-like wall/trench placement along any drag angle
+      const minCenterDist = kind === b.kind ? 24 : 32;
+      if (Math.hypot(b.x - x, b.y - y) < minCenterDist) {
+        return false;
+      }
+      continue;
+    }
+    const minDx = (b.width + bp.width) * 0.54;
+    const minDy = (b.height + bp.height) * 0.54;
     if (Math.abs(b.x - x) < minDx && Math.abs(b.y - y) < minDy) {
       return false;
     }
@@ -1006,19 +1077,31 @@ export function placeBuilding(
   kind: BuildingKind,
   faction: Faction,
   x: number,
-  y: number
+  y: number,
+  keepBuildMode = false,
+  lineOpts?: { angle?: number; prevSegmentId?: string | null }
 ): { ok: boolean; reason?: string; building?: Building } {
   if (kind === 'castle') return { ok: false, reason: 'قلعه فقط یک بار ساخته می‌شود.' };
   const resources = state.factionResources[faction];
-  if (!canAffordBuilding(resources, kind)) {
+  const dollars = state.factionDollars[faction] ?? 0;
+  const bp = BUILDING_BLUEPRINTS[kind];
+  if (resources.wood < bp.woodCost || resources.stone < bp.stoneCost) {
     return { ok: false, reason: 'چوب یا سنگ کافی برای ساخت‌وساز ندارید.' };
+  }
+  const usdCost = getBuildingDollarCost(kind, state.mode);
+  if (dollars < usdCost) {
+    return {
+      ok: false,
+      reason: `دلار بازی کافی نیست (هزینه ساخت: ${formatGameDollars(usdCost, state.mode)}). از بازار منابع بفروشید!`,
+    };
   }
   if (!isValidBuildLocation(state, kind, faction, x, y)) {
     return { ok: false, reason: 'این موقعیت خارج از قلمرو یا کنار ساختمان دیگر است.' };
   }
-  state.factionResources[faction] = deductBuildingCost(resources, kind);
+  const deducted = deductBuildingFull(resources, dollars, kind, state.mode);
+  state.factionResources[faction] = deducted.resources;
+  state.factionDollars[faction] = deducted.dollars;
 
-  const bp = BUILDING_BLUEPRINTS[kind];
   if (state.trees?.length) {
     state.trees = state.trees.filter(
       (t) => Math.hypot(t.x - x, t.y - y) > Math.max(bp.width, bp.height) * 0.58
@@ -1027,18 +1110,193 @@ export function placeBuilding(
 
   if (faction === state.controlledFaction) {
     state.stats.buildingsConstructed += 1;
-    state.lastEventMessage = `${BUILDING_BLUEPRINTS[kind].labelFa} ساخته شد.`;
+    state.lastEventMessage = `${bp.labelFa} ساخته شد.`;
     state.lastEventCounter += 1;
-    state.activeBuildMode = null;
+    if (!keepBuildMode) {
+      state.activeBuildMode = null;
+    }
   }
 
   const layout = getFactionLayout(state, faction);
-  const building = createBuilding(state, kind, faction, x, y, 0.28, layout);
+  const building = createBuilding(state, kind, faction, x, y, 0.28, layout, undefined, lineOpts);
   state.buildings.push(building);
   if (faction === state.controlledFaction && kind === 'barracks') {
     state.selectedBuildingId = building.id;
   }
   return { ok: true, building };
+}
+
+export function demolishBuilding(
+  state: RtsMatchState,
+  buildingId: string,
+  faction: Faction
+): { ok: boolean; reason?: string } {
+  const target = state.buildings.find((b) => b.id === buildingId && b.hp > 0);
+  if (!target) {
+    return { ok: false, reason: 'سازه مورد نظر یافت نشد.' };
+  }
+  if (target.faction !== faction) {
+    return { ok: false, reason: 'فقط سازه‌های خودتان قابل تخریب هستند.' };
+  }
+  if (target.kind === 'castle') {
+    return { ok: false, reason: 'قلعه فرماندهی قابل تخریب نیست.' };
+  }
+
+  const bp = BUILDING_BLUEPRINTS[target.kind];
+  const usdCost = getBuildingDollarCost(target.kind, state.mode);
+  const res = state.factionResources[faction];
+  res.wood += Math.round(bp.woodCost * 0.45);
+  res.stone += Math.round(bp.stoneCost * 0.45);
+  state.factionDollars[faction] =
+    Math.round(((state.factionDollars[faction] ?? 0) + usdCost * 0.35) * 100) / 100;
+
+  target.hp = 0;
+  state.buildings = state.buildings.filter((b) => b.hp > 0);
+  state.trainingQueue = state.trainingQueue.filter((q) => q.barracksId !== buildingId);
+  if (state.selectedBuildingId === buildingId) {
+    state.selectedBuildingId = null;
+  }
+  state.factionPopCap[faction] = computePopCap(state.buildings, faction);
+
+  if (faction === state.controlledFaction) {
+    state.lastEventMessage = `${bp.labelFa} تخریب شد و بخشی از هزینه بازگشت.`;
+    state.lastEventCounter += 1;
+  }
+  return { ok: true };
+}
+
+export function launchMissile(
+  state: RtsMatchState,
+  kind: MissileKind,
+  faction: Faction,
+  targetX: number,
+  targetY: number
+): { ok: boolean; reason?: string; missile?: ActiveMissile } {
+  const castle = state.buildings.find(
+    (b) => b.faction === faction && b.kind === 'castle' && b.hp > 0
+  );
+  if (!castle) {
+    return { ok: false, reason: 'قلعه فرماندهی فعال نیست.' };
+  }
+  const bp = MISSILE_BLUEPRINTS[kind];
+  const tx = Math.max(40, Math.min(state.worldWidth - 40, targetX));
+  const ty = Math.max(40, Math.min(state.worldHeight - 40, targetY));
+  const dist = Math.hypot(tx - castle.x, ty - castle.y);
+  if (dist > bp.rangeKm) {
+    return {
+      ok: false,
+      reason: `هدف خارج از برد ${bp.rangeKm.toLocaleString('en-US')} کیلومتری این موشک است.`,
+    };
+  }
+  const dollars = state.factionDollars[faction] ?? 0;
+  if (dollars < bp.costDollars) {
+    return {
+      ok: false,
+      reason: `دلار کافی نیست (هزینه شلیک: $${bp.costDollars.toLocaleString('en-US')}).`,
+    };
+  }
+
+  state.factionDollars[faction] = Math.round((dollars - bp.costDollars) * 100) / 100;
+  const norm = Math.max(1, dist);
+  const vx = ((tx - castle.x) / norm) * bp.speed;
+  const vy = ((ty - castle.y) / norm) * bp.speed;
+
+  if (!state.missiles) state.missiles = [];
+  const missile: ActiveMissile = {
+    id: nextId(state, 'msl'),
+    kind,
+    faction,
+    x: castle.x,
+    y: castle.y - 24,
+    startX: castle.x,
+    startY: castle.y - 24,
+    targetX: tx,
+    targetY: ty,
+    vx,
+    vy,
+    speed: bp.speed,
+    blastRadius: bp.blastRadius,
+    unitDamage: bp.unitDamage,
+    buildingDamage: bp.buildingDamage,
+    progress: 0,
+  };
+  state.missiles.push(missile);
+
+  if (faction === state.controlledFaction) {
+    state.activeMissileKind = null;
+    state.lastEventMessage = `${bp.labelFa} به سمت مختصات هدف شلیک شد!`;
+    state.lastEventCounter += 1;
+  }
+  return { ok: true, missile };
+}
+
+export function transferUnitsToAlliedBase(
+  state: RtsMatchState,
+  unitIds: string[],
+  targetBuildingId: string,
+  actorFaction: Faction = state.controlledFaction
+): { ok: boolean; count: number; reason?: string } {
+  const targetBld = state.buildings.find(
+    (b) => b.id === targetBuildingId && b.hp > 0 && b.kind === 'barracks'
+  );
+  if (!targetBld) {
+    return { ok: false, count: 0, reason: 'پادگان مقصد معتبر نیست.' };
+  }
+  if (targetBld.faction === actorFaction) {
+    return { ok: false, count: 0, reason: 'این پادگان متعلق به خودتان است.' };
+  }
+  if (areFactionsHostile(state, actorFaction, targetBld.faction)) {
+    return { ok: false, count: 0, reason: 'ابتدا با این فرمانده پیمان صلح یا هم‌پیمانی ببندید.' };
+  }
+
+  const moving = state.units.filter(
+    (u) => unitIds.includes(u.id) && u.faction === actorFaction && !u.isDead
+  );
+  if (moving.length === 0) {
+    return { ok: false, count: 0, reason: 'ابتدا نیروهای خود را انتخاب کنید.' };
+  }
+
+  // Instant 0-second transfer: remove from sender immediately and spawn at allied barracks
+  const movingIds = new Set(moving.map((u) => u.id));
+  state.units = state.units.filter((u) => !movingIds.has(u.id));
+  state.selectedUnitIds = state.selectedUnitIds.filter((id) => !movingIds.has(id));
+
+  const allyLayout = getFactionLayout(state, targetBld.faction);
+  moving.forEach((srcUnit, idx) => {
+    const spreadAng = (idx / Math.max(1, moving.length)) * Math.PI * 2;
+    const spawnX = Math.max(
+      40,
+      Math.min(state.worldWidth - 40, targetBld.x + allyLayout.dirX * 68 + Math.cos(spreadAng) * 26)
+    );
+    const spawnY = Math.max(
+      40,
+      Math.min(state.worldHeight - 40, targetBld.y + Math.sin(spreadAng) * 32)
+    );
+    const deployed = createUnit(
+      state,
+      srcUnit.kind,
+      targetBld.faction,
+      spawnX,
+      spawnY,
+      srcUnit.role,
+      allyLayout.frontAngle
+    );
+    deployed.hp = Math.min(deployed.maxHp, Math.max(1, srcUnit.hp));
+    deployed.targetX = Math.max(40, Math.min(state.worldWidth - 40, targetBld.rallyX + Math.cos(spreadAng) * 28));
+    deployed.targetY = Math.max(40, Math.min(state.worldHeight - 40, targetBld.rallyY + Math.sin(spreadAng) * 28));
+    deployed.hasMoveOrder = true;
+    deployed.transferTargetBuildingId = null;
+    deployed.transferTargetFaction = null;
+    state.units.push(deployed);
+  });
+
+  if (actorFaction === state.controlledFaction || targetBld.faction === state.controlledFaction) {
+    const allyName = state.factionNames?.[targetBld.faction] ?? FACTION_META[targetBld.faction].labelFa;
+    const baseLabel = targetBld.name || BUILDING_BLUEPRINTS.barracks.labelFa;
+    state.lastEventMessage = `${moving.length} نیرو فوراً (۰ ثانیه) به ${baseLabel} (${allyName}) منتقل و مستقر شدند.`;
+    state.lastEventCounter += 1;
+  }
+  return { ok: true, count: moving.length };
 }
 
 export function queueUnitTraining(
@@ -1262,6 +1520,8 @@ export function issueMoveArcCommand(
     u.targetY = py;
     u.hasMoveOrder = true;
     u.arcGroupId = arcId;
+    u.transferTargetBuildingId = null;
+    u.transferTargetFaction = null;
   });
 }
 
@@ -1509,7 +1769,8 @@ function tryPlaceAiBuilding(
   plan: AiBuildPlan
 ): boolean {
   const res = state.factionResources[faction];
-  if (!canAffordBuilding(res, kind)) return false;
+  const dollars = state.factionDollars[faction] ?? 0;
+  if (!canAffordBuilding(res, kind, dollars, state.mode)) return false;
 
   const friendlyBuildings = state.buildings.filter((b) => b.faction === faction && b.hp > 0);
   const nearestFriendlyDist = (px: number, py: number): number => {
@@ -1533,13 +1794,13 @@ function tryPlaceAiBuilding(
           (fb) => fb.kind === kind && Math.hypot(fb.x - n.x, fb.y - n.y) < 220
         ).length,
       }))
-      .filter((item) => item.dist <= 1350 && item.crowding < 2)
+      .filter((item) => item.dist <= 1650 && item.crowding < 3)
       .sort((a, b) => a.crowding - b.crowding || a.dist - b.dist);
 
-    for (const candidate of matchingNodes.slice(0, 4)) {
+    for (const candidate of matchingNodes.slice(0, 5)) {
       const n = candidate.node;
       const baseAngle = Math.atan2(castle.y - n.y, castle.x - n.x) + (Math.random() - 0.5) * 0.6;
-      const radii = [110, 145, 175];
+      const radii = [110, 145, 185];
       for (const r of radii) {
         for (let step = 0; step < 6; step++) {
           const ang = baseAngle + step * (Math.PI / 3);
@@ -1552,11 +1813,34 @@ function tryPlaceAiBuilding(
     }
   }
 
-  // 2. Style-driven multi-candidate radial & frontier expansion
+  // 2. Frontline Fortifications: place Trenches & 3D Walls forward toward expansion sector
+  if (kind === 'trench' || kind === 'wall') {
+    const barracksList = friendlyBuildings.filter((b) => b.kind === 'barracks');
+    const anchor =
+      barracksList.length > 0 && Math.random() < 0.72
+        ? barracksList[Math.floor(Math.random() * barracksList.length)]
+        : castle;
+    const perp = plan.expansionAngle + Math.PI * 0.5;
+    const baseDist = kind === 'trench' ? 195 : 175;
+    for (let k = -2; k <= 2; k++) {
+      const lateral = k * 56 + (Math.random() - 0.5) * 14;
+      const tx = Math.round(
+        anchor.x + Math.cos(plan.expansionAngle) * baseDist + Math.cos(perp) * lateral
+      );
+      const ty = Math.round(
+        anchor.y + Math.sin(plan.expansionAngle) * baseDist + Math.sin(perp) * lateral
+      );
+      const placed = placeBuilding(state, kind, faction, tx, ty);
+      if (placed.ok) return true;
+    }
+    return false;
+  }
+
+  // 3. Unlimited Multi-Candidate Radial & Outpost Expansion
   let anchor = castle;
   if (
     (kind === 'barracks' && (plan.style === 'forward_barracks' || plan.style === 'twin_outpost')) ||
-    (friendlyBuildings.length > 5 && Math.random() < 0.6)
+    (friendlyBuildings.length > 5 && Math.random() < 0.65)
   ) {
     const scoredAnchors = [...friendlyBuildings].sort((a, b) => {
       const pa = Math.cos(plan.expansionAngle) * (a.x - castle.x) + Math.sin(plan.expansionAngle) * (a.y - castle.y);
@@ -1564,7 +1848,7 @@ function tryPlaceAiBuilding(
       return pb - pa;
     });
     anchor = scoredAnchors[0] ?? castle;
-  } else if (friendlyBuildings.length > 2 && Math.random() < 0.45) {
+  } else if (friendlyBuildings.length > 2 && Math.random() < 0.5) {
     anchor = friendlyBuildings[Math.floor(Math.random() * friendlyBuildings.length)];
   }
 
@@ -1574,13 +1858,13 @@ function tryPlaceAiBuilding(
       : 0;
   const preferredAngle =
     kind === 'barracks'
-      ? plan.expansionAngle + branchSign + (Math.random() - 0.5) * 0.65
-      : plan.expansionAngle + (Math.random() - 0.5) * Math.PI * 1.7;
+      ? plan.expansionAngle + branchSign + (Math.random() - 0.5) * 0.75
+      : plan.expansionAngle + (Math.random() - 0.5) * Math.PI * 1.85;
 
   const radii =
     plan.style === 'fortress_cluster'
-      ? [155, 215, 285, 360]
-      : [185, 255, 345, 445];
+      ? [160, 225, 305, 390, 480]
+      : [185, 265, 360, 460, 560];
 
   for (const r of radii) {
     for (let step = 0; step < 8; step++) {
@@ -1595,7 +1879,12 @@ function tryPlaceAiBuilding(
   return false;
 }
 
-function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: number): void {
+function updateSingleRivalAi(
+  state: RtsMatchState,
+  faction: EnemyFaction,
+  dt: number,
+  events?: SimEvent[]
+): void {
   // Never run AI over a slot controlled by a real human player in multiplayer!
   if (state.humanControlledFactions.includes(faction)) return;
 
@@ -1621,57 +1910,101 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
   }
   const plan = state.aiBuildPlans[faction];
 
-  const docTimerMult = doctrine === 'rush' ? 0.9 : doctrine === 'turtle' ? 1.12 : 1.0;
-  const baseTimer = tensionPhase === 'total_war' ? 1.75 : tensionPhase === 'intense' ? 2.0 : 2.3;
-  state.aiTickTimers[faction] = (baseTimer + Math.random() * 0.7) * docTimerMult;
+  const docTimerMult = doctrine === 'rush' ? 0.88 : doctrine === 'turtle' ? 1.08 : 0.96;
+  const baseTimer = tensionPhase === 'total_war' ? 1.55 : tensionPhase === 'intense' ? 1.85 : 2.15;
+  state.aiTickTimers[faction] = (baseTimer + Math.random() * 0.65) * docTimerMult;
 
   const res = state.factionResources[faction];
-  const aiBuildings = state.buildings.filter((b) => b.faction === faction && b.hp > 0);
-  const aiUnits = state.units.filter((u) => u.faction === faction && !u.isDead);
+  const curCash = state.factionDollars[faction] ?? 0;
+
+  // 1. Active Market Trading (SELL surplus AND BUY scarce resources!)
+  const aiBuildingsPre = state.buildings.filter((b) => b.faction === faction && b.hp > 0);
+  const aiUnitsPre = state.units.filter((u) => u.faction === faction && !u.isDead);
+  const woodReserve = 70;
+  const stoneReserve = 60;
+  const foodReserve = Math.max(85, aiUnitsPre.length * 8);
+
+  const surplusCandidates: Array<{ kind: ResourceNodeKind; surplus: number }> = [
+    { kind: 'stone', surplus: res.stone - stoneReserve },
+    { kind: 'wood', surplus: res.wood - woodReserve },
+    { kind: 'wheat', surplus: res.wheat - foodReserve },
+    { kind: 'water', surplus: res.water - foodReserve },
+  ];
+  surplusCandidates.sort((a, b) => b.surplus - a.surplus);
+
+  // Sell surplus aggressively when reserves exceed threshold OR cash needed for buildings/barracks/missiles
+  const bestSurplus = surplusCandidates[0];
+  if (bestSurplus && bestSurplus.surplus >= 22) {
+    const sellAmt = Math.max(10, Math.min(240, Math.floor(bestSurplus.surplus * 0.78)));
+    tradeWithSystemMarket(state, faction, bestSurplus.kind, 'sell', sellAmt);
+  }
+
+  // Buy scarce resource if flush with dollars and blocked on stone/wood/food
+  const afterSellCash = state.factionDollars[faction] ?? curCash;
+  const tankUsd = getUnitDollarCost('tank', state.mode);
+  if (afterSellCash > tankUsd * 2.2) {
+    const deficitCandidates: Array<{ kind: ResourceNodeKind; need: number }> = [
+      { kind: 'stone', need: 75 - res.stone },
+      { kind: 'wood', need: 85 - res.wood },
+      { kind: 'wheat', need: 65 - res.wheat },
+      { kind: 'water', need: 65 - res.water },
+    ];
+    deficitCandidates.sort((a, b) => b.need - a.need);
+    if (deficitCandidates[0] && deficitCandidates[0].need > 18) {
+      tradeWithSystemMarket(state, faction, deficitCandidates[0].kind, 'buy', 40);
+    }
+  }
+
+  // 2. Unlimited Base & Fortification Expansion (NO hard building caps!)
+  const aiBuildings = aiBuildingsPre;
+  const aiUnits = aiUnitsPre;
   const pendingTraining = state.trainingQueue.filter((q) => q.faction === faction).length;
   const popCap = state.factionPopCap[faction];
   const rationEff = state.factionRationEfficiency[faction] ?? 1;
 
   const aiFarms = aiBuildings.filter((b) => b.kind === 'farm').length;
   const aiQuarries = aiBuildings.filter((b) => b.kind === 'quarry').length;
-  const aiHouses = aiBuildings.filter((b) => b.kind === 'house').length;
-  const aiApartments = aiBuildings.filter((b) => b.kind === 'apartment').length;
   const aiBarracks = aiBuildings.filter((b) => b.kind === 'barracks').length;
+  const aiTrenches = aiBuildings.filter((b) => b.kind === 'trench').length;
+  const aiWalls = aiBuildings.filter((b) => b.kind === 'wall').length;
 
-  // 1. Non-blocking Economic & Strategic Base Expansion (each enemy builds uniquely!)
   const buildQueue: BuildingKind[] = [];
   const popHeadroom = popCap - (aiUnits.length + pendingTraining);
 
-  if (popHeadroom < 3 && aiHouses + aiApartments < plan.targetHouses + plan.targetApartments + 2) {
-    if (aiApartments < plan.targetApartments && canAffordBuilding(res, 'apartment')) {
+  if (popHeadroom < 6) {
+    if (canAffordBuilding(res, 'apartment', state.factionDollars[faction], state.mode)) {
       buildQueue.push('apartment');
     }
     buildQueue.push('house', 'apartment');
   }
-  if (rationEff < 0.9 || res.water < 115 || res.wheat < 115) {
-    if (aiFarms < plan.targetFarms + 2) buildQueue.push('farm');
+  if (rationEff < 0.93 || res.water < 150 || res.wheat < 150) {
+    buildQueue.push('farm');
+  }
+  if (
+    (state.factionDollars[faction] ?? 0) >= getBuildingDollarCost('barracks', state.mode) &&
+    aiBarracks < Math.max(2, Math.floor(aiBuildings.length / 5))
+  ) {
+    buildQueue.push('barracks');
   }
 
   const styleOrder: BuildingKind[] =
     plan.style === 'agri_ring'
-      ? ['farm', 'house', 'quarry', 'apartment', 'barracks']
+      ? ['farm', 'quarry', 'house', 'apartment', 'trench', 'wall', 'barracks']
       : plan.style === 'forward_barracks' || plan.style === 'twin_outpost'
-        ? ['quarry', 'barracks', 'farm', 'house', 'apartment']
+        ? ['quarry', 'farm', 'trench', 'house', 'barracks', 'apartment', 'wall']
         : plan.style === 'fortress_cluster'
-          ? ['quarry', 'apartment', 'farm', 'barracks', 'house']
-          : ['quarry', 'farm', 'house', 'barracks', 'apartment'];
+          ? ['quarry', 'wall', 'trench', 'apartment', 'farm', 'house', 'barracks']
+          : ['quarry', 'farm', 'house', 'apartment', 'trench', 'wall', 'barracks'];
 
-  // Slight random rotation per tick so construction never stalls on one missing target
   const shift = Math.floor(Math.random() * styleOrder.length);
   const rotatedOrder = [...styleOrder.slice(shift), ...styleOrder.slice(0, shift)];
 
-  for (const kind of rotatedOrder) {
-    if (kind === 'farm' && aiFarms < plan.targetFarms) buildQueue.push('farm');
-    else if (kind === 'quarry' && aiQuarries < plan.targetQuarries) buildQueue.push('quarry');
-    else if (kind === 'house' && aiHouses < plan.targetHouses) buildQueue.push('house');
-    else if (kind === 'apartment' && aiApartments < plan.targetApartments) buildQueue.push('apartment');
-    else if (kind === 'barracks' && aiBarracks < plan.targetBarracks) buildQueue.push('barracks');
-  }
+  // Ensure economic balance without stopping expansion at small counts
+  if (aiQuarries < aiFarms + 1) buildQueue.push('quarry');
+  if (aiFarms < aiQuarries + 1) buildQueue.push('farm');
+  if (aiTrenches < Math.max(2, Math.floor(aiBuildings.length * 0.45))) buildQueue.push('trench');
+  if (aiWalls < Math.max(2, Math.floor(aiBuildings.length * 0.4))) buildQueue.push('wall');
+  buildQueue.push(...rotatedOrder);
 
   const triedKinds = new Set<BuildingKind>();
   for (const kind of buildQueue) {
@@ -1679,35 +2012,6 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
     triedKinds.add(kind);
     if (tryPlaceAiBuilding(state, faction, kind, castle, plan)) {
       break;
-    }
-  }
-
-  // 2. Market-only Dollar Income: keep construction & ration reserves first, sell true surpluses
-  const stillExpanding =
-    aiFarms < plan.targetFarms ||
-    aiQuarries < plan.targetQuarries ||
-    aiBarracks < plan.targetBarracks;
-  const woodReserve = stillExpanding ? 95 : 55;
-  const stoneReserve = stillExpanding ? 85 : 50;
-  const foodReserve = Math.max(95, aiUnits.length * 9);
-
-  const tankUsd = getUnitDollarCost('tank', state.mode);
-  const infantryUsd = getUnitDollarCost('rifle_square', state.mode);
-  const dollars = state.factionDollars[faction] ?? 0;
-
-  if (dollars < tankUsd * 1.1 || dollars < infantryUsd * 2.5) {
-    const candidates: Array<{ kind: ResourceNodeKind; surplus: number }> = [
-      { kind: 'stone', surplus: res.stone - stoneReserve },
-      { kind: 'wood', surplus: res.wood - woodReserve },
-      { kind: 'wheat', surplus: res.wheat - foodReserve },
-      { kind: 'water', surplus: res.water - foodReserve },
-    ];
-    candidates.sort((a, b) => b.surplus - a.surplus);
-
-    const best = candidates[0];
-    if (best && best.surplus >= 25) {
-      const sellAmt = Math.max(10, Math.min(180, Math.floor(best.surplus)));
-      tradeWithSystemMarket(state, faction, best.kind, 'sell', sellAmt);
     }
   }
 
@@ -1739,17 +2043,22 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
       tankCount < maxTanksByPop &&
       aiQuarries >= 1 &&
       canAffordUnitFull(res, curDollars, 'tank', state.mode) &&
-      roll < 0.45
+      roll < 0.42
     ) {
       queueUnitTraining(state, 'tank', faction, 1);
     } else if (
-      roll < 0.55 &&
+      roll < 0.56 &&
+      canAffordUnitFull(res, curDollars, 'bomber', state.mode)
+    ) {
+      queueUnitTraining(state, 'bomber', faction, 1);
+    } else if (
+      roll < 0.68 &&
       canAffordUnitFull(res, curDollars, plan.preferredInfantry, state.mode)
     ) {
       queueUnitTraining(state, plan.preferredInfantry, faction, trainBurst);
-    } else if (roll < 0.72 && canAffordUnitFull(res, curDollars, 'rifle_elite', state.mode)) {
+    } else if (roll < 0.78 && canAffordUnitFull(res, curDollars, 'rifle_elite', state.mode)) {
       queueUnitTraining(state, 'rifle_elite', faction, 1);
-    } else if (roll < 0.86 && canAffordUnitFull(res, curDollars, 'rifle_diamond', state.mode)) {
+    } else if (roll < 0.88 && canAffordUnitFull(res, curDollars, 'rifle_diamond', state.mode)) {
       queueUnitTraining(state, 'rifle_diamond', faction, trainBurst);
     } else if (canAffordUnitFull(res, curDollars, 'rifle_square', state.mode)) {
       queueUnitTraining(state, 'rifle_square', faction, trainBurst);
@@ -1758,7 +2067,7 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
     }
   }
 
-  // 4. Fog-of-War Radar / Scouting & AI-to-AI Diplomacy
+  // 4. Fog-of-War Radar, Random AI Alliances, Allied Reinforcements & Tactical Missiles
   const discoveredFactions = refreshAiDiscoveredFactions(state, faction);
 
   const otherAiCastles = state.buildings.filter(
@@ -1769,18 +2078,70 @@ function updateSingleRivalAi(state: RtsMatchState, faction: EnemyFaction, dt: nu
       !state.humanControlledFactions.includes(b.faction) &&
       areFactionsHostile(state, faction, b.faction)
   );
-  if (
-    canSignDiplomacy(state).allowed &&
-    otherAiCastles.length >= 2 &&
-    ((doctrine === 'diplomat' && Math.random() < 0.16) ||
-      (castle.hp < castle.maxHp * 0.65 && Math.random() < 0.12))
-  ) {
-    const partner = otherAiCastles[Math.floor(Math.random() * otherAiCastles.length)].faction;
-    signDiplomacyPact(state, faction, partner, 'peace_timed', 2);
+  const existingPermanentAllies = state.pacts.filter(
+    (p) => (p.factionA === faction || p.factionB === faction) && p.kind === 'alliance_permanent'
+  ).length;
+  if (canSignDiplomacy(state).allowed && otherAiCastles.length >= 2) {
+    if (existingPermanentAllies === 0 && Math.random() < (doctrine === 'diplomat' ? 0.14 : 0.06)) {
+      const partner = otherAiCastles[Math.floor(Math.random() * otherAiCastles.length)].faction;
+      signDiplomacyPact(state, faction, partner, 'alliance_permanent');
+    } else if (
+      (doctrine === 'diplomat' && Math.random() < 0.16) ||
+      (castle.hp < castle.maxHp * 0.65 && Math.random() < 0.12)
+    ) {
+      const partner = otherAiCastles[Math.floor(Math.random() * otherAiCastles.length)].faction;
+      signDiplomacyPact(state, faction, partner, 'peace_timed', 2);
+    }
+  }
+
+  // Launch tactical missile if AI accumulated $1M+ / $5M+ / $10M+ and has discovered a target in range
+  const missileCash = state.factionDollars[faction] ?? 0;
+  if (missileCash >= MISSILE_BLUEPRINTS.missile_1.costDollars && elapsed > 40 && Math.random() < 0.15) {
+    const kindToFire: MissileKind =
+      missileCash >= MISSILE_BLUEPRINTS.missile_3.costDollars
+        ? 'missile_3'
+        : missileCash >= MISSILE_BLUEPRINTS.missile_2.costDollars
+          ? 'missile_2'
+          : 'missile_1';
+    const rangeKm = MISSILE_BLUEPRINTS[kindToFire].rangeKm;
+    const missileTargets = state.buildings.filter(
+      (b) =>
+        b.kind === 'castle' &&
+        b.hp > 0 &&
+        b.faction !== faction &&
+        discoveredFactions.includes(b.faction) &&
+        areFactionsHostile(state, faction, b.faction) &&
+        Math.hypot(b.x - castle.x, b.y - castle.y) <= rangeKm
+    );
+    if (missileTargets.length > 0) {
+      const mt = missileTargets[Math.floor(Math.random() * missileTargets.length)];
+      const mLaunch = launchMissile(state, kindToFire, faction, mt.x, mt.y);
+      if (mLaunch.ok) {
+        events?.push({ type: 'missile_launch', x: castle.x, y: castle.y });
+      }
+    }
   }
 
   const idleOrReady = aiUnits.filter((u) => !u.hasMoveOrder);
   if (idleOrReady.length === 0) return;
+
+  // Periodically send reinforcements to an allied AI barracks if well-staffed
+  if (idleOrReady.length >= 6 && Math.random() < 0.08) {
+    const allyPact = state.pacts.find(
+      (p) => (p.factionA === faction || p.factionB === faction) && p.kind === 'alliance_permanent'
+    );
+    if (allyPact) {
+      const allyFaction = allyPact.factionA === faction ? allyPact.factionB : allyPact.factionA;
+      const allyBarracks = state.buildings.find(
+        (b) => b.faction === allyFaction && b.kind === 'barracks' && b.hp > 0
+      );
+      if (allyBarracks) {
+        const reinSquad = idleOrReady.slice(0, 2).map((u) => u.id);
+        transferUnitsToAlliedBase(state, reinSquad, allyBarracks.id, faction);
+        return;
+      }
+    }
+  }
 
   // Immediate Home Defense: intercept any hostile units encroaching on base perimeter
   const intruderNearBase = state.units.find(
@@ -2064,7 +2425,7 @@ export function stepSimulation(
 
   // 4. All Active AI Rival Commanders (skips human-controlled slots automatically)
   for (const rival of state.activeEnemyFactions) {
-    updateSingleRivalAi(state, rival, dt);
+    updateSingleRivalAi(state, rival, dt, events);
   }
 
   // 5. Decay transient tactical arcs & update cohesion
@@ -2109,6 +2470,8 @@ export function stepSimulation(
     }
     for (const b of state.buildings) {
       if (b.hp <= 0 || !areFactionsHostile(state, u.faction, b.faction)) continue;
+      // Infantry ignore 3D walls unless breached by tanks (bullets cannot damage 3D walls)
+      if (b.kind === 'wall' && u.kind !== 'tank') continue;
       const d = Math.hypot(b.x - u.x, b.y - u.y) - b.width * 0.35;
       if (d < aggroRadius && d < bestDist) {
         bestDist = d;
@@ -2132,38 +2495,70 @@ export function stepSimulation(
       u.turretAngle = Math.abs(diff) <= maxTurn ? desiredTurret : curTurret + Math.sign(diff) * maxTurn;
     }
 
+    const fireUnitShot = (aimAngle: number, damageMult: number, emitAudio: boolean, targetPos?: { x: number; y: number }) => {
+      if (u.kind === 'tank') {
+        u.turretAngle = aimAngle;
+      } else {
+        u.angle = aimAngle;
+      }
+      const muzzleDist = u.kind === 'tank' ? u.radius + 22 : u.kind === 'bomber' ? u.radius + 14 : u.radius + 10;
+      const mx = u.x + Math.cos(aimAngle) * muzzleDist;
+      const my = u.y + Math.sin(aimAngle) * muzzleDist;
+      const projSpeed = u.kind === 'tank' ? 470 : u.kind === 'bomber' ? 390 : 540;
+      const projKind: Projectile['kind'] =
+        u.kind === 'tank' ? 'shell' : u.kind === 'bomber' ? 'bomb' : 'bullet';
+      const dmgScale = (0.8 + eff * 0.2) * damageMult;
+      const proj: Projectile = {
+        id: nextId(state, 'prj'),
+        faction: u.faction,
+        kind: projKind,
+        x: mx,
+        y: my,
+        vx: Math.cos(aimAngle) * projSpeed,
+        vy: Math.sin(aimAngle) * projSpeed,
+        damage: Math.max(4, Math.round(u.damage * dmgScale)),
+        radius: u.kind === 'tank' ? 7 : u.kind === 'bomber' ? 6.5 : 4.2,
+        ttl: 1.45,
+        targetX: targetPos?.x ?? mx + Math.cos(aimAngle) * u.range,
+        targetY: targetPos?.y ?? my + Math.sin(aimAngle) * u.range,
+      };
+      state.projectiles.push(proj);
+      u.recoil = 1;
+      if (emitAudio) {
+        events.push({
+          type: u.kind === 'tank' || u.kind === 'bomber' ? 'cannon' : 'rifle',
+          x: mx,
+          y: my,
+          unitKind: u.kind,
+        });
+      }
+    };
+
+    if ((u.burstRemaining ?? 0) > 0) {
+      u.burstShotTimer = (u.burstShotTimer ?? 0) - dt;
+      if ((u.burstShotTimer ?? 0) <= 0) {
+        const baseAim = bestTarget
+          ? Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x)
+          : u.burstAimAngle ?? u.angle;
+        const spread = (Math.random() - 0.5) * 0.06;
+        fireUnitShot(baseAim + spread, 0.44, false, bestTarget ?? undefined);
+        u.burstRemaining = Math.max(0, (u.burstRemaining ?? 1) - 1);
+        u.burstShotTimer = u.burstRemaining > 0 ? 0.08 : 0;
+      }
+    }
+
     if (u.windupTimer > 0) {
       u.windupTimer -= dt;
       if (u.windupTimer <= 0 && bestTarget) {
         const aimAngle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
-        if (u.kind === 'tank') {
-          u.turretAngle = aimAngle;
-        } else {
-          u.angle = aimAngle;
-        }
-        const muzzleDist = u.kind === 'tank' ? u.radius + 22 : u.radius + 10;
-        const mx = u.x + Math.cos(aimAngle) * muzzleDist;
-        const my = u.y + Math.sin(aimAngle) * muzzleDist;
-        const projSpeed = u.kind === 'tank' ? 470 : 540;
-        const dmgScale = 0.8 + eff * 0.2;
-        const proj: Projectile = {
-          id: nextId(state, 'prj'),
-          faction: u.faction,
-          kind: u.kind === 'tank' ? 'shell' : 'bullet',
-          x: mx,
-          y: my,
-          vx: Math.cos(aimAngle) * projSpeed,
-          vy: Math.sin(aimAngle) * projSpeed,
-          damage: Math.round(u.damage * dmgScale),
-          radius: u.kind === 'tank' ? 7 : 3.8,
-          ttl: 1.4,
-          targetX: bestTarget.x,
-          targetY: bestTarget.y,
-        };
-        state.projectiles.push(proj);
+        const burstMode = isBurstRifleUnit(u.kind);
+        fireUnitShot(aimAngle, burstMode ? 0.44 : 1, true, bestTarget);
         u.fireCooldown = u.fireRate;
-        u.recoil = 1;
-        events.push({ type: u.kind === 'tank' ? 'cannon' : 'rifle', x: mx, y: my });
+        if (burstMode) {
+          u.burstRemaining = 2;
+          u.burstShotTimer = 0.08;
+          u.burstAimAngle = aimAngle;
+        }
       }
     } else if (bestTarget && bestDist <= u.range + bestTarget.radius) {
       if (u.kind === 'tank') {
@@ -2182,7 +2577,8 @@ export function stepSimulation(
       u.hasMoveOrder = false;
       const angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
       u.angle = angle;
-      const moveSpeed = u.speed * 0.9;
+      const roadBoost = state.roads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.16 : 1;
+      const moveSpeed = u.speed * 0.9 * roadBoost;
       u.vx = Math.cos(angle) * moveSpeed;
       u.vy = Math.sin(angle) * moveSpeed;
       u.x += u.vx * dt;
@@ -2194,7 +2590,8 @@ export function stepSimulation(
       if (dist > 8) {
         const angle = Math.atan2(dy, dx);
         u.angle = angle;
-        const moveSpeed = u.speed * (0.75 + eff * 0.25);
+        const roadBoost = state.roads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.18 : 1;
+        const moveSpeed = u.speed * (0.75 + eff * 0.25) * roadBoost;
         u.vx = Math.cos(angle) * moveSpeed;
         u.vy = Math.sin(angle) * moveSpeed;
         u.x += u.vx * dt;
@@ -2207,11 +2604,60 @@ export function stepSimulation(
     } else if (bestTarget && bestDist < aggroRadius) {
       const angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
       u.angle = angle;
-      const moveSpeed = u.speed * 0.85;
+      const roadBoost = state.roads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.15 : 1;
+      const moveSpeed = u.speed * 0.85 * roadBoost;
       u.vx = Math.cos(angle) * moveSpeed;
       u.vy = Math.sin(angle) * moveSpeed;
       u.x += u.vx * dt;
       u.y += u.vy * dt;
+    }
+
+    // Check arrival at an allied barracks for unit reinforcement transfer
+    if (u.transferTargetBuildingId) {
+      const tb = state.buildings.find(
+        (b) => b.id === u.transferTargetBuildingId && b.hp > 0 && b.kind === 'barracks'
+      );
+      if (!tb || areFactionsHostile(state, u.faction, tb.faction)) {
+        u.transferTargetBuildingId = null;
+        u.transferTargetFaction = null;
+      } else if (Math.hypot(u.x - tb.x, u.y - tb.y) <= tb.width * 0.6 + 32) {
+        const prevFaction = u.faction;
+        u.faction = tb.faction;
+        u.transferTargetBuildingId = null;
+        u.transferTargetFaction = null;
+        u.targetX = tb.rallyX;
+        u.targetY = tb.rallyY;
+        u.hasMoveOrder = true;
+        state.selectedUnitIds = state.selectedUnitIds.filter((id) => id !== u.id);
+        if (prevFaction === state.controlledFaction || tb.faction === state.controlledFaction) {
+          state.lastEventMessage = `نیروهای اعزامی به ${tb.name || 'پادگان هم‌پیمان'} تحویل داده شدند.`;
+          state.lastEventCounter += 1;
+        }
+      }
+    }
+
+    // Living 3D Walls physically block non-friendly ground units (respecting rotated wall segments)
+    for (const w of state.buildings) {
+      if (w.hp <= 0 || w.kind !== 'wall' || w.faction === u.faction) continue;
+      const dxW = u.x - w.x;
+      const dyW = u.y - w.y;
+      const wAng = w.angle ?? 0;
+      const cosA = Math.cos(-wAng);
+      const sinA = Math.sin(-wAng);
+      const lx = dxW * cosA - dyW * sinA;
+      const ly = dxW * sinA + dyW * cosA;
+      const halfW = w.width * 0.5 + u.radius;
+      const halfH = (Math.abs(wAng) > 0.001 ? 14 : w.height * 0.5) + u.radius;
+      if (Math.abs(lx) < halfW && Math.abs(ly) < halfH) {
+        const penX = halfW - Math.abs(lx);
+        const penY = halfH - Math.abs(ly);
+        const pushLx = penX < penY ? (lx >= 0 ? 1 : -1) * penX : 0;
+        const pushLy = penX < penY ? 0 : (ly >= 0 ? 1 : -1) * penY;
+        const invCos = Math.cos(wAng);
+        const invSin = Math.sin(wAng);
+        u.x += pushLx * invCos - pushLy * invSin;
+        u.y += pushLx * invSin + pushLy * invCos;
+      }
     }
 
     for (const other of state.units) {
@@ -2254,11 +2700,11 @@ export function stepSimulation(
     spawnBurst(particles, u.x, u.y, u.kind === 'tank' ? 28 : 16, '#24221C');
     if (triggerExplosion) {
       spawnBurst(particles, u.x, u.y, u.kind === 'tank' ? 24 : 18, '#EA580C');
-      events.push({ type: 'explosion', x: u.x, y: u.y });
+      events.push({ type: 'explosion', x: u.x, y: u.y, heavy: u.kind === 'tank' });
     }
   };
 
-  // 7. Projectile Ballistics & Impacts (respects Diplomacy Pacts)
+  // 7. Projectile Ballistics & Impacts (respects Diplomacy Pacts, Trench Cover & 3D Wall Tank-Only Rules)
   const survivingProjectiles: Projectile[] = [];
   for (const p of state.projectiles) {
     p.x += p.vx * dt;
@@ -2270,38 +2716,53 @@ export function stepSimulation(
     for (const u of state.units) {
       if (u.isDead || !areFactionsHostile(state, p.faction, u.faction)) continue;
       if (Math.hypot(u.x - p.x, u.y - p.y) <= u.radius + p.radius + 4) {
+        const inTrenchCover = state.buildings.some(
+          (tr) =>
+            tr.kind === 'trench' &&
+            tr.hp > 0 &&
+            tr.buildProgress >= 1 &&
+            !areFactionsHostile(state, u.faction, tr.faction) &&
+            Math.hypot(tr.x - u.x, tr.y - u.y) <= 76
+        );
+        const trenchScale = inTrenchCover ? 0.65 : 1;
+
         const appliedDamage =
           p.kind === 'shell'
             ? u.kind === 'tank'
-              ? p.damage
-              : Math.max(u.hp + 10, p.damage) // 1 tank shell always destroys infantry explosively
-            : u.kind === 'tank'
-              ? Math.max(4, Math.round(p.damage * 0.42)) // tank armor deflects small-arms fire
-              : p.damage;
+              ? Math.round(p.damage * trenchScale)
+              : Math.max(u.hp + 10, p.damage) // 1 tank shell always destroys infantry & bomber explosively
+            : p.kind === 'bomb'
+              ? u.kind === 'tank'
+                ? Math.max(p.damage, Math.ceil(u.maxHp / 2) + 12) // Bomber destroys Tank in 2 shots (overcomes ration regen)
+                : Math.round(p.damage * trenchScale)
+              : u.kind === 'tank'
+                ? Math.max(4, Math.round(p.damage * 0.42 * trenchScale))
+                : Math.round(p.damage * trenchScale);
 
         u.hp -= appliedDamage;
         u.hitFlash = 0.07;
         registerFactionContact(state, u.faction, p.faction);
         const norm = Math.hypot(p.vx, p.vy) || 1;
-        const kb = p.kind === 'shell' ? 14 : 4;
+        const kb = p.kind === 'shell' || p.kind === 'bomb' ? 14 : 4;
         u.x += (p.vx / norm) * kb;
         u.y += (p.vy / norm) * kb;
         hit = true;
+        const isExplosive = p.kind === 'shell' || p.kind === 'bomb';
         spawnBurst(
           particles,
           p.x,
           p.y,
-          p.kind === 'shell' ? 22 : 4,
-          p.kind === 'shell' ? '#EA580C' : '#F59E0B'
+          isExplosive ? 22 : 4,
+          isExplosive ? '#EA580C' : '#F59E0B'
         );
         events.push({ type: 'hit', x: p.x, y: p.y });
-        if (p.kind === 'shell') {
-          state.cameraShake = Math.min(1, state.cameraShake + 0.34);
+        if (isExplosive) {
+          state.cameraShake = Math.min(1, state.cameraShake + (p.kind === 'shell' ? 0.34 : 0.24));
           spawnBurst(particles, p.x, p.y, 14, '#DC2626');
-          events.push({ type: 'explosion', x: p.x, y: p.y });
+          events.push({ type: 'explosion', x: p.x, y: p.y, heavy: p.kind === 'shell' });
 
           // Explosive blast wave hits tightly clustered nearby hostiles
-          const blastRadius = 42;
+          const blastRadius = p.kind === 'shell' ? 42 : 34;
           for (const splashTarget of state.units) {
             if (
               splashTarget.id === u.id ||
@@ -2312,7 +2773,10 @@ export function stepSimulation(
             }
             const sd = Math.hypot(splashTarget.x - p.x, splashTarget.y - p.y);
             if (sd <= blastRadius) {
-              splashTarget.hp -= splashTarget.kind !== 'tank' && sd <= 30 ? splashTarget.hp + 10 : Math.round(p.damage * 0.45);
+              splashTarget.hp -=
+                p.kind === 'shell' && splashTarget.kind !== 'tank' && sd <= 30
+                  ? splashTarget.hp + 10
+                  : Math.round(p.damage * 0.42);
               splashTarget.hitFlash = 0.07;
               if (splashTarget.hp <= 0) {
                 markUnitDestroyed(splashTarget, p.faction, false);
@@ -2321,7 +2785,7 @@ export function stepSimulation(
           }
         }
         if (u.hp <= 0) {
-          markUnitDestroyed(u, p.faction, p.kind !== 'shell' || u.kind === 'tank');
+          markUnitDestroyed(u, p.faction, !isExplosive || u.kind === 'tank');
         }
         break;
       }
@@ -2330,16 +2794,54 @@ export function stepSimulation(
     if (!hit) {
       for (const b of state.buildings) {
         if (b.hp <= 0 || !areFactionsHostile(state, p.faction, b.faction)) continue;
-        if (
-          Math.abs(p.x - b.x) <= b.width * 0.5 + p.radius &&
-          Math.abs(p.y - b.y) <= b.height * 0.5 + p.radius
-        ) {
-          b.hp -= p.damage;
+        const dxB = p.x - b.x;
+        const dyB = p.y - b.y;
+        const bAng = b.angle ?? 0;
+        const cosB = Math.cos(-bAng);
+        const sinB = Math.sin(-bAng);
+        const lpx = bAng ? dxB * cosB - dyB * sinB : dxB;
+        const lpy = bAng ? dxB * sinB + dyB * cosB : dyB;
+        const halfBW = b.width * 0.5 + p.radius;
+        const halfBH =
+          (b.kind === 'wall' || b.kind === 'trench') && Math.abs(bAng) > 0.001
+            ? 15 + p.radius
+            : b.height * 0.5 + p.radius;
+        if (Math.abs(lpx) <= halfBW && Math.abs(lpy) <= halfBH) {
+          // 3D Walls are immune to infantry & bomber fire; ONLY tank shells (or missiles) damage that single wall segment
+          if (b.kind === 'wall' && p.kind !== 'shell') {
+            hit = true;
+            spawnBurst(particles, p.x, p.y, 3, '#D1D5DB');
+            break;
+          }
+
+          let dmgToBuilding = p.damage;
+          if (p.kind === 'shell') {
+            if (b.kind === 'farm' || b.kind === 'house') {
+              dmgToBuilding = Math.max(p.damage, b.maxHp); // 1 tank shot destroys farm or house
+            } else if (b.kind === 'barracks') {
+              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 4)); // 4 tank shots destroy barracks
+            } else if (b.kind === 'castle') {
+              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 10)); // 10 tank shots destroy castle
+            } else if (b.kind === 'wall') {
+              dmgToBuilding = Math.round(p.damage * 1.65);
+            } else if (b.kind === 'apartment') {
+              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 3));
+            } else {
+              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 2));
+            }
+          }
+
+          b.hp -= dmgToBuilding;
           b.hitFlash = 0.06;
           registerFactionContact(state, b.faction, p.faction);
           hit = true;
-          spawnBurst(particles, p.x, p.y, p.kind === 'shell' ? 12 : 4, '#B91C1C');
-          events.push({ type: 'hit', x: p.x, y: p.y });
+          const isExplosiveHit = p.kind === 'shell' || p.kind === 'bomb';
+          spawnBurst(particles, p.x, p.y, isExplosiveHit ? 14 : 4, isExplosiveHit ? '#EA580C' : '#B91C1C');
+          if (isExplosiveHit) {
+            events.push({ type: 'explosion', x: p.x, y: p.y });
+          } else {
+            events.push({ type: 'hit', x: p.x, y: p.y });
+          }
           if (b.hp <= 0) {
             b.hp = 0;
 
@@ -2357,7 +2859,7 @@ export function stepSimulation(
             state.hitstopTimer = Math.max(state.hitstopTimer, 0.055);
             state.cameraShake = Math.min(1, state.cameraShake + 0.55);
             spawnBurst(particles, b.x, b.y, 26, '#552200');
-            events.push({ type: 'explosion', x: b.x, y: b.y });
+            events.push({ type: 'explosion', x: b.x, y: b.y, heavy: true });
           }
           break;
         }
@@ -2367,6 +2869,67 @@ export function stepSimulation(
     if (!hit) survivingProjectiles.push(p);
   }
   state.projectiles = survivingProjectiles;
+
+  // 7b. Advance Tactical Missiles & Execute AoE Detonations
+  if (!state.missiles) state.missiles = [];
+  const survivingMissiles: ActiveMissile[] = [];
+  for (const m of state.missiles) {
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    const totalDist = Math.max(1, Math.hypot(m.targetX - m.startX, m.targetY - m.startY));
+    const traveled = Math.hypot(m.x - m.startX, m.y - m.startY);
+    m.progress = Math.min(1, traveled / totalDist);
+
+    if (traveled >= totalDist || Math.hypot(m.targetX - m.x, m.targetY - m.y) <= m.speed * dt * 1.15) {
+      state.cameraShake = 1;
+      state.hitstopTimer = Math.max(state.hitstopTimer, 0.06);
+      spawnBurst(particles, m.targetX, m.targetY, 44, '#EA580C');
+      spawnBurst(particles, m.targetX, m.targetY, 28, '#FEF08A');
+      events.push({ type: 'explosion', x: m.targetX, y: m.targetY, heavy: true });
+
+      for (const u of state.units) {
+        if (u.isDead || !areFactionsHostile(state, m.faction, u.faction)) continue;
+        const d = Math.hypot(u.x - m.targetX, u.y - m.targetY);
+        if (d <= m.blastRadius) {
+          const scale = Math.max(0.35, 1 - d / (m.blastRadius * 1.15));
+          u.hp -= Math.round(m.unitDamage * scale);
+          u.hitFlash = 0.08;
+          registerFactionContact(state, u.faction, m.faction);
+          if (u.hp <= 0) {
+            markUnitDestroyed(u, m.faction, true);
+          }
+        }
+      }
+
+      for (const b of state.buildings) {
+        if (b.hp <= 0 || !areFactionsHostile(state, m.faction, b.faction)) continue;
+        const d = Math.hypot(b.x - m.targetX, b.y - m.targetY);
+        if (d <= m.blastRadius + b.width * 0.35) {
+          const scale = Math.max(0.35, 1 - d / ((m.blastRadius + b.width * 0.35) * 1.15));
+          b.hp -= Math.round(m.buildingDamage * scale);
+          b.hitFlash = 0.08;
+          registerFactionContact(state, b.faction, m.faction);
+          if (b.hp <= 0) {
+            b.hp = 0;
+            if (state.mode === 'live' && m.faction === state.controlledFaction) {
+              const reward = b.kind === 'castle' ? 12 : 3;
+              state.pendingLiveCoinsToCredit += reward;
+              state.stats.liveCoinsEarned += reward;
+              events.push({ type: 'coin', x: b.x, y: b.y });
+            }
+            if (b.kind === 'castle') {
+              const fallenName = state.factionNames?.[b.faction] ?? FACTION_META[b.faction].labelFa;
+              state.lastEventMessage = `قلعه ${fallenName} با اصابت موشک منهدم شد!`;
+              state.lastEventCounter += 1;
+            }
+          }
+        }
+      }
+    } else {
+      survivingMissiles.push(m);
+    }
+  }
+  state.missiles = survivingMissiles;
 
   // Cleanup defeated factions: when a castle reaches hp <= 0, the castle and its remaining structures vanish!
   const fallenFactions = new Set<Faction>();

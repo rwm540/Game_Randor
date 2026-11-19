@@ -3,6 +3,7 @@ import { CrestId } from './types';
 
 export type SpriteKey =
   | 'castle'
+  | 'castle_stronghold'
   | 'barracks'
   | 'house'
   | 'apartment_mid'
@@ -14,17 +15,26 @@ export type SpriteKey =
   | 'rifle_diamond'
   | 'rifle_scout'
   | 'rifle_elite'
+  | 'bomber'
+  | 'rifle_bullet'
+  | 'missile_1'
+  | 'missile_2'
+  | 'missile_3'
   | 'tank_hull'
   | 'tank_turret'
   | 'tank_shell'
+  | 'road_weathered'
+  | 'road_seamless'
+  | 'road_highway'
   | 'tank';
 
 export const SPRITE_PATHS: Record<Exclude<SpriteKey, 'tank'>, string> = {
-  castle: '/assets/aistudio/HomeRTS_9093f728.svg',
-  barracks: '/assets/aistudio/damnegsvg_4955f5fd.svg',
-  house: '/assets/aistudio/HomeH1_5d615760.svg',
-  apartment_mid: '/assets/aistudio/aparteman_08800_b61eb21e.svg',
-  apartment_tall: '/assets/aistudio/aparteman_dfa76454.svg',
+  castle: '/assets/aistudio/Modern_Royal_Fortress_Game_Asset_9b9532dd.png',
+  castle_stronghold: '/assets/aistudio/Fairy-Tale_Castle_Stronghold_83ff7bc4.png',
+  barracks: '/assets/aistudio/Modern_Military_Base_Game_Asset_583ef27d.png',
+  house: '/assets/aistudio/Modern_Suburban_House_Cutout_de815331.png',
+  apartment_mid: '/assets/aistudio/Modern_Luxury_Apartment_Facade_ed9ec412.png',
+  apartment_tall: '/assets/aistudio/Modern_Apartment_Building_Sprite_89ab96e6.png',
   farm: '/assets/aistudio/Colorful_Isometric_Farm_Tile__1__2e58fa93.png',
   quarry: '/assets/aistudio/Cartoon_Isometric_Workshop_Shed__1__16160cd3.png',
   flag: '/assets/aistudio/parcham_de7e6cc0.svg',
@@ -32,9 +42,17 @@ export const SPRITE_PATHS: Record<Exclude<SpriteKey, 'tank'>, string> = {
   rifle_diamond: '/assets/aistudio/oio_payer_2_c1491082.svg',
   rifle_scout: '/assets/aistudio/O_player_5_65b69802.svg',
   rifle_elite: '/assets/aistudio/OO_Player_6_c30bd391.svg',
+  bomber: '/assets/aistudio/bombcharcter_d2fea7bc.svg',
+  rifle_bullet: '/assets/aistudio/Glossy_Brass_Rifle_Cartridge_Sprite_e4302183.png',
+  missile_1: '/assets/aistudio/Glossy_Retro_Rocket_Icon_69c9803d.png',
+  missile_2: '/assets/aistudio/Glossy_Red_and_Gold_Rocket_Icon_5fb40ba0.png',
+  missile_3: '/assets/aistudio/Glossy_Retro_Rocket_Icon__1__cae3f5ae.png',
   tank_hull: '/assets/aistudio/Top-Down_Olive_Tank_Hull_Illustration_7bb26c17.png',
   tank_turret: '/assets/aistudio/Top-Down_Olive_Tank_Turret_Sprite_26e9163d.png',
   tank_shell: '/assets/aistudio/Olive_Green_Rifle_Cartridge_Illustration_c43a0084.png',
+  road_weathered: '/assets/aistudio/Weathered_Asphalt_Road_Tile_23aa543c.png',
+  road_seamless: '/assets/aistudio/Seamless_Asphalt_Road_Texture_29b97538.png',
+  road_highway: '/assets/aistudio/Top-Down_Highway_Asphalt_Texture_6c483072.png',
 };
 
 export interface CroppedSprite {
@@ -156,6 +174,20 @@ function cropSpriteToCanvas(
   key: Exclude<SpriteKey, 'tank'>,
   img: HTMLImageElement
 ): CroppedSprite {
+  // Seamless edge-to-edge road textures must keep full bleed without padding or background stripping
+  if (key === 'road_weathered' || key === 'road_seamless' || key === 'road_highway') {
+    const rw = Math.min(512, img.naturalWidth || 512);
+    const rh = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * rw) || 128;
+    const roadCanvas = document.createElement('canvas');
+    roadCanvas.width = rw;
+    roadCanvas.height = rh;
+    const rctx = roadCanvas.getContext('2d');
+    if (rctx) {
+      rctx.drawImage(img, 0, 0, rw, rh);
+    }
+    return { canvas: roadCanvas, width: rw, height: rh, dataUrl: '' };
+  }
+
   const sampleW = 420;
   const sampleH = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * sampleW) || 420;
   const temp = document.createElement('canvas');

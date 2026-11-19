@@ -11,19 +11,23 @@ import {
   clearUnitSelection,
   createInitialMatchState,
   createUnit,
+  demolishBuilding,
   findFriendlyUnitAt,
   getArenaDimensions,
   getFactionLayout,
   getLivingCastlesCount,
+  isValidBuildLocation,
   issueMoveArcCommand,
+  launchMissile,
   placeBuilding,
   queueUnitTraining,
   selectUnitsInWorldRect,
   signDiplomacyPact,
   stepSimulation,
   tradeWithSystemMarket,
+  transferUnitsToAlliedBase,
 } from './rtsEngine';
-import { UNIT_BLUEPRINTS } from './economy';
+import { MISSILE_BLUEPRINTS, UNIT_BLUEPRINTS } from './economy';
 
 test('giant arena dimensions scale across enemy counts with expanded resources and trees', () => {
   assert.deepEqual(getArenaDimensions(3), { width: 5200, height: 3200 });
@@ -100,19 +104,33 @@ test('live mode spawns random enemy count between 3 and 12', () => {
   }
 });
 
-test('placing a house near player base deducts wood & stone and increases pop cap', () => {
+test('farm deducts wood & stone ($0 dollars) while house deducts dollars (0 wood/stone) and increases pop cap', () => {
   const state = createInitialMatchState('playing', 'demo', 'Builder', 3, { mapSeed: 90210 });
   const pLayout = getFactionLayout(state, 'player');
   const startCap = state.factionPopCap.player;
   const startWood = state.factionResources.player.wood;
   const startStone = state.factionResources.player.stone;
 
-  const targetX = pLayout.castleX + pLayout.dirX * 360;
+  // Farm requires $0 dollars and deducts wood & stone
+  state.factionDollars.player = 0;
+  const farmX = pLayout.castleX + pLayout.dirX * 300;
+  const farmY = pLayout.castleY + pLayout.dirY * 40;
+  const farmRes = placeBuilding(state, 'farm', 'player', farmX, farmY);
+  assert.equal(farmRes.ok, true, farmRes.reason || 'Expected $0 farm placement with resources to succeed');
+  assert.ok(state.factionResources.player.wood < startWood);
+  assert.ok(state.factionResources.player.stone < startStone);
+
+  // House requires dollars only and 0 wood/stone
+  state.factionDollars.player = 10000;
+  const woodBeforeHouse = state.factionResources.player.wood;
+  const stoneBeforeHouse = state.factionResources.player.stone;
+  const targetX = pLayout.castleX + pLayout.dirX * 420;
   const targetY = pLayout.castleY + pLayout.dirY * 40;
   const res = placeBuilding(state, 'house', 'player', targetX, targetY);
   assert.equal(res.ok, true, res.reason || 'Expected house placement to succeed');
-  assert.ok(state.factionResources.player.wood < startWood);
-  assert.ok(state.factionResources.player.stone < startStone);
+  assert.equal(state.factionDollars.player, 7500);
+  assert.equal(state.factionResources.player.wood, woodBeforeHouse);
+  assert.equal(state.factionResources.player.stone, stoneBeforeHouse);
 
   for (let i = 0; i < 50; i++) {
     stepSimulation(state, 0.05);
@@ -340,7 +358,7 @@ test('queueUnitTraining rejects training if game dollars are insufficient even w
   assert.equal(res.ok, false);
   assert.equal(res.queued, 0);
 
-  state.factionDollars.player = 25000;
+  state.factionDollars.player = 50000;
   const tankRes = queueUnitTraining(state, 'tank', 'player', 1);
   assert.equal(tankRes.ok, true);
   assert.equal(state.factionDollars.player, 0);
@@ -372,7 +390,7 @@ test('AI factions fight other AI factions free-for-all when enemy_2 unit faces e
 test('each barracks trains and spawns only the exact unit queued at that specific barracks', () => {
   const state = createInitialMatchState('playing', 'demo', 'MultiBarracks', 3, { mapSeed: 1212 });
   state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
-  state.factionDollars.player = 200000;
+  state.factionDollars.player = 1_500_000;
 
   const b1 = state.buildings.find((b) => b.faction === 'player' && b.kind === 'barracks');
   assert.ok(b1);
@@ -454,8 +472,12 @@ test('game dollars never increase passively or from kills — strictly from mark
   assert.equal(demoState.factionDollars.player, 0, 'Player must not gain passive dollars');
 
   // Destroying an enemy unit and building must NOT create game dollars
+  demoState.hitstopTimer = 0;
   const targetUnit = demoState.units.find((u) => u.faction === 'enemy_1' && !u.isDead)!;
   targetUnit.hp = 5;
+  targetUnit.vx = 0;
+  targetUnit.vy = 0;
+  targetUnit.hasMoveOrder = false;
   demoState.projectiles.push({
     id: 'kill_unit_proj',
     faction: 'player',
@@ -465,7 +487,7 @@ test('game dollars never increase passively or from kills — strictly from mark
     vx: 0,
     vy: 0,
     damage: 40,
-    radius: 8,
+    radius: 16,
     ttl: 1,
     targetX: targetUnit.x,
     targetY: targetUnit.y,
@@ -812,3 +834,499 @@ test('tank shell destroys infantry in 1 explosive hit with splash, while tank vs
   assert.equal(enemyTank.isDead, true, 'Enemy tank should be destroyed after 5 shells');
   assert.ok((enemyTank.koMaxTimer ?? 0) >= 1.5, 'Tank should enter extended blackened turret-separation KO animation');
 });
+
+test('3D walls resist rifle bullets completely and break segment-by-segment only under tank shells', () => {
+  const state = createInitialMatchState('playing', 'demo', 'WallTest', 3, { mapSeed: 71717 });
+  state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
+  state.factionDollars.player = 100000;
+  const pLayout = getFactionLayout(state, 'player');
+
+  const w1Res = placeBuilding(state, 'wall', 'player', pLayout.castleX + pLayout.dirX * 300, pLayout.castleY, true);
+  const w2Res = placeBuilding(state, 'wall', 'player', pLayout.castleX + pLayout.dirX * 300, pLayout.castleY + 60, true);
+  assert.equal(w1Res.ok, true, w1Res.reason);
+  assert.equal(w2Res.ok, true, w2Res.reason);
+  const w1 = w1Res.building!;
+  const w2 = w2Res.building!;
+  const initialW1Hp = w1.hp;
+
+  // Rifle bullets deal ZERO damage to 3D walls
+  for (let i = 0; i < 5; i++) {
+    state.projectiles.push({
+      id: `wall_bullet_${i}`,
+      faction: 'enemy_1',
+      kind: 'bullet',
+      x: w1.x,
+      y: w1.y,
+      vx: 0,
+      vy: 0,
+      damage: 45,
+      radius: 5,
+      ttl: 1,
+      targetX: w1.x,
+      targetY: w1.y,
+    });
+  }
+  stepSimulation(state, 0.03);
+  assert.equal(w1.hp, initialW1Hp, 'Rifle bullets must deal 0 damage to 3D brown walls');
+
+  // Tank shells damage and destroy ONLY the hit wall segment, leaving w2 untouched
+  w1.hp = 60;
+  state.projectiles.push({
+    id: 'wall_tank_shell',
+    faction: 'enemy_1',
+    kind: 'shell',
+    x: w1.x,
+    y: w1.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.tank.damage,
+    radius: 7,
+    ttl: 1,
+    targetX: w1.x,
+    targetY: w1.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.equal(state.buildings.some((b) => b.id === w1.id), false, 'Tank shell must destroy hit wall segment');
+  assert.equal(state.buildings.some((b) => b.id === w2.id && b.hp === w2.maxHp), true, 'Adjacent wall segment must remain intact');
+});
+
+test('burlap trenches grant -35% damage mitigation to non-hostile units inside cover', () => {
+  const state = createInitialMatchState('playing', 'demo', 'TrenchCover', 3, { mapSeed: 72727 });
+  state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
+  state.factionDollars.player = 100000;
+  const pLayout = getFactionLayout(state, 'player');
+
+  let tx = pLayout.castleX + pLayout.dirX * 320;
+  let ty = pLayout.castleY + 120;
+  for (let angle = 0; angle < Math.PI * 2; angle += 0.35) {
+    const cx = pLayout.castleX + Math.cos(angle) * 340;
+    const cy = pLayout.castleY + Math.sin(angle) * 340;
+    if (isValidBuildLocation(state, 'trench', 'player', cx, cy)) {
+      tx = cx;
+      ty = cy;
+      break;
+    }
+  }
+
+  const trRes = placeBuilding(state, 'trench', 'player', tx, ty);
+  assert.equal(trRes.ok, true, trRes.reason);
+  const trench = trRes.building!;
+  trench.buildProgress = 1;
+
+  const sheltered = createUnit(state, 'rifle_square', 'player', trench.x + 10, trench.y + 8);
+  const exposed = createUnit(state, 'rifle_square', 'player', 2600, 1520);
+  state.units.push(sheltered, exposed);
+
+  state.projectiles.push(
+    {
+      id: 'p_sheltered',
+      faction: 'enemy_1',
+      kind: 'bullet',
+      x: sheltered.x,
+      y: sheltered.y,
+      vx: 0,
+      vy: 0,
+      damage: 40,
+      radius: 4,
+      ttl: 1,
+      targetX: sheltered.x,
+      targetY: sheltered.y,
+    },
+    {
+      id: 'p_exposed',
+      faction: 'enemy_1',
+      kind: 'bullet',
+      x: exposed.x,
+      y: exposed.y,
+      vx: 0,
+      vy: 0,
+      damage: 40,
+      radius: 4,
+      ttl: 1,
+      targetX: exposed.x,
+      targetY: exposed.y,
+    }
+  );
+  stepSimulation(state, 0.03);
+
+  const shelteredDmg = sheltered.maxHp - sheltered.hp;
+  const exposedDmg = exposed.maxHp - exposed.hp;
+  assert.equal(exposedDmg, 40);
+  assert.equal(shelteredDmg, Math.round(40 * 0.65), 'Trench must mitigate incoming damage by 35%');
+});
+
+test('demolishBuilding removes non-castle friendly buildings with partial refund and blocks castle/enemy', () => {
+  const state = createInitialMatchState('playing', 'demo', 'DemolishTest', 3, { mapSeed: 73737 });
+  const castle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+  const enemyHouse = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'house')!;
+  const ownHouse = state.buildings.find((b) => b.faction === 'player' && b.kind === 'house')!;
+
+  assert.equal(demolishBuilding(state, castle.id, 'player').ok, false);
+  assert.equal(demolishBuilding(state, enemyHouse.id, 'player').ok, false);
+
+  const dollarsBefore = state.factionDollars.player;
+  const okRes = demolishBuilding(state, ownHouse.id, 'player');
+  assert.equal(okRes.ok, true);
+  assert.equal(state.buildings.some((b) => b.id === ownHouse.id), false);
+  assert.ok(state.factionDollars.player > dollarsBefore);
+
+  const ownFarm = state.buildings.find((b) => b.faction === 'player' && b.kind === 'farm')!;
+  const woodBefore = state.factionResources.player.wood;
+  const farmRes = demolishBuilding(state, ownFarm.id, 'player');
+  assert.equal(farmRes.ok, true);
+  assert.ok(state.factionResources.player.wood > woodBefore);
+});
+
+test('named barracks cost $1,000,000 in Demo and carry Persian base names', () => {
+  const state = createInitialMatchState('playing', 'demo', 'BaseNamer', 3, { mapSeed: 74747 });
+  const starterBarracks = state.buildings.find((b) => b.faction === 'player' && b.kind === 'barracks')!;
+  assert.ok(starterBarracks.name && starterBarracks.name.length > 0, 'Starter barracks should have a name');
+
+  state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
+  const pLayout = getFactionLayout(state, 'player');
+
+  let bx = pLayout.castleX + pLayout.dirX * 260;
+  let by = pLayout.castleY - 260;
+  for (let rad = 260; rad <= 520; rad += 65) {
+    let found = false;
+    for (let angle = 0; angle < Math.PI * 2; angle += 0.35) {
+      const cx = pLayout.castleX + Math.cos(angle) * rad;
+      const cy = pLayout.castleY + Math.sin(angle) * rad;
+      if (isValidBuildLocation(state, 'barracks', 'player', cx, cy)) {
+        bx = cx;
+        by = cy;
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+  }
+
+  state.factionDollars.player = 500_000;
+  const failRes = placeBuilding(state, 'barracks', 'player', bx, by);
+  assert.equal(failRes.ok, false, 'Should reject new barracks below $1,000,000');
+
+  state.factionDollars.player = 1_250_000;
+  const okRes = placeBuilding(state, 'barracks', 'player', bx, by);
+  assert.equal(okRes.ok, true, okRes.reason);
+  assert.equal(state.factionDollars.player, 250_000);
+  assert.ok(okRes.building?.name && okRes.building.name.length > 0);
+});
+
+test('3 missile tiers validate range and $1M/$5M/$10M costs and detonate on target impact', () => {
+  const state = createInitialMatchState('playing', 'demo', 'MissileCmd', 3, { mapSeed: 75757 });
+  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+  state.factionDollars.player = 500_000;
+
+  // Out of $ check
+  const failCash = launchMissile(state, 'missile_1', 'player', pCastle.x + 600, pCastle.y);
+  assert.equal(failCash.ok, false);
+
+  // Out of 2000km range check for missile_1
+  state.factionDollars.player = 12_000_000;
+  const failRange = launchMissile(state, 'missile_1', 'player', pCastle.x + 2500, pCastle.y);
+  assert.equal(failRange.ok, false);
+
+  // Place enemy unit & building 1200px away and launch missile_1 ($1M, 2000km range)
+  const targetX = pCastle.x + 1200;
+  const targetY = pCastle.y;
+  const targetUnit = createUnit(state, 'tank', 'enemy_1', targetX, targetY);
+  state.units.push(targetUnit);
+
+  const fired = launchMissile(state, 'missile_1', 'player', targetX, targetY);
+  assert.equal(fired.ok, true, fired.reason);
+  assert.equal(state.factionDollars.player, 11_000_000);
+  assert.equal(state.missiles.length, 1);
+
+  for (let i = 0; i < 60; i++) {
+    stepSimulation(state, 0.05);
+  }
+  assert.equal(state.missiles.length, 0, 'Missile should detonate on reaching target');
+  assert.equal(targetUnit.isDead, true, 'Missile AoE blast must destroy target unit');
+
+  // Launch missile_2 ($5M, 5000km range)
+  const fired2 = launchMissile(state, 'missile_2', 'player', Math.min(state.worldWidth - 60, pCastle.x + 3200), pCastle.y);
+  assert.equal(fired2.ok, true, fired2.reason);
+  assert.equal(state.factionDollars.player, 6_000_000);
+  assert.equal(MISSILE_BLUEPRINTS.missile_2.costDollars, 5_000_000);
+});
+
+test('allied base unit transfer requires non-hostile pact, removes sender unit and spawns at ally barracks in 0s', () => {
+  const state = createInitialMatchState('playing', 'demo', 'AllyTransfer', 3, { mapSeed: 76767 });
+  const allyBarracks = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'barracks')!;
+  const myUnit = state.units.find((u) => u.faction === 'player' && !u.isDead)!;
+  const myUnitId = myUnit.id;
+  const myUnitKind = myUnit.kind;
+
+  // Hostile ally rejects transfer
+  const blocked = transferUnitsToAlliedBase(state, [myUnitId], allyBarracks.id, 'player');
+  assert.equal(blocked.ok, false);
+
+  // Sign alliance -> transfer succeeds in 0 seconds: removes original unit & spawns at ally barracks immediately
+  state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
+  state.factionDollars.player = 200000;
+  const signed = signDiplomacyPact(state, 'player', 'enemy_1', 'alliance_permanent');
+  assert.equal(signed.ok, true);
+
+  state.selectedUnitIds = [myUnitId];
+  const enemyUnitsBefore = state.units.filter((u) => u.faction === 'enemy_1').length;
+  const sent = transferUnitsToAlliedBase(state, [myUnitId], allyBarracks.id, 'player');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.count, 1);
+
+  // Zero-second instant transfer check (NO stepSimulation needed!)
+  assert.equal(state.units.some((u) => u.id === myUnitId), false, 'Original sender unit must be removed immediately');
+  assert.equal(state.selectedUnitIds.includes(myUnitId), false, 'Transferred unit must be cleared from selection');
+  const enemyUnitsAfter = state.units.filter((u) => u.faction === 'enemy_1');
+  assert.equal(enemyUnitsAfter.length, enemyUnitsBefore + 1, 'Ally army must receive spawned unit immediately in 0s');
+  const spawnedAtAlly = enemyUnitsAfter[enemyUnitsAfter.length - 1];
+  assert.equal(spawnedAtAlly.kind, myUnitKind);
+  assert.ok(Math.hypot(spawnedAtAlly.x - allyBarracks.x, spawnedAtAlly.y - allyBarracks.y) < 150);
+});
+
+test('procedural terrain generates all 3 road textures (highway, weathered, seamless)', () => {
+  const state = createInitialMatchState('playing', 'demo', 'RoadCmd', 4, { mapSeed: 919293 });
+  const kinds = new Set(state.roads.map((r) => r.kind));
+  assert.equal(kinds.has('highway'), true, 'Expected 4-lane highway road');
+  assert.equal(kinds.has('weathered'), true, 'Expected 2-lane weathered asphalt road');
+  assert.equal(kinds.has('seamless'), true, 'Expected seamless asphalt connector roads');
+  for (const r of state.roads) {
+    assert.ok(r.points.length >= 3 && r.width >= 48);
+  }
+});
+
+test('bomber destroys tank in 2 shots, and tank destroys bomber in 1 shot', () => {
+  const state = createInitialMatchState('playing', 'demo', 'BomberDuel', 3, { mapSeed: 81819 });
+  const enemyTank = createUnit(state, 'tank', 'enemy_1', 2600, 1500);
+  const enemyBomber = createUnit(state, 'bomber', 'enemy_1', 2900, 1500);
+  state.units.push(enemyTank, enemyBomber);
+
+  // Bomber shot #1 -> Tank survives with half HP
+  state.projectiles.push({
+    id: 'bomb_1',
+    faction: 'player',
+    kind: 'bomb',
+    x: enemyTank.x,
+    y: enemyTank.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.bomber.damage,
+    radius: 6.5,
+    ttl: 1,
+    targetX: enemyTank.x,
+    targetY: enemyTank.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.equal(enemyTank.isDead, false, 'Tank must survive 1st bomber shot');
+
+  // Bomber shot #2 -> Tank destroyed
+  state.projectiles.push({
+    id: 'bomb_2',
+    faction: 'player',
+    kind: 'bomb',
+    x: enemyTank.x,
+    y: enemyTank.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.bomber.damage,
+    radius: 6.5,
+    ttl: 1,
+    targetX: enemyTank.x,
+    targetY: enemyTank.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.equal(enemyTank.isDead, true, 'Bomber must destroy Tank on 2nd shot');
+  assert.equal(enemyTank.hp, 0);
+
+  // Tank shell #1 -> Bomber destroyed in 1 shot explosively
+  state.hitstopTimer = 0;
+  state.projectiles.push({
+    id: 'shell_vs_bomber',
+    faction: 'player',
+    kind: 'shell',
+    x: enemyBomber.x,
+    y: enemyBomber.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.tank.damage,
+    radius: 7,
+    ttl: 1,
+    targetX: enemyBomber.x,
+    targetY: enemyBomber.y,
+  });
+  stepSimulation(state, 0.03);
+  assert.equal(enemyBomber.isDead, true, 'Tank must destroy Bomber in 1 shot');
+  assert.equal(enemyBomber.hp, 0);
+});
+
+test('tank shells destroy farm & house in 1 shot, barracks in 4 shots, and castle in 10 shots', () => {
+  const state = createInitialMatchState('playing', 'demo', 'SiegeTank', 3, { mapSeed: 82829 });
+  const enemyFarm = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'farm')!;
+  const enemyHouse = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'house')!;
+  const enemyBarracks = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'barracks')!;
+  const enemyCastle = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'castle')!;
+  assert.ok(enemyFarm && enemyHouse && enemyBarracks && enemyCastle);
+
+  const fireShellAt = (bx: number, by: number, tag: string) => {
+    state.hitstopTimer = 0;
+    state.projectiles.push({
+      id: tag,
+      faction: 'player',
+      kind: 'shell',
+      x: bx,
+      y: by,
+      vx: 0,
+      vy: 0,
+      damage: UNIT_BLUEPRINTS.tank.damage,
+      radius: 7,
+      ttl: 1,
+      targetX: bx,
+      targetY: by,
+    });
+    stepSimulation(state, 0.03);
+  };
+
+  // 1 shot -> Farm destroyed
+  fireShellAt(enemyFarm.x, enemyFarm.y, 'sh_farm');
+  assert.equal(state.buildings.some((b) => b.id === enemyFarm.id), false, 'Tank shell must destroy Farm in 1 shot');
+
+  // 1 shot -> House destroyed
+  fireShellAt(enemyHouse.x, enemyHouse.y, 'sh_house');
+  assert.equal(state.buildings.some((b) => b.id === enemyHouse.id), false, 'Tank shell must destroy House in 1 shot');
+
+  // 4 shots -> Barracks destroyed (survives 1..3, gone on 4th)
+  for (let s = 1; s <= 3; s++) {
+    fireShellAt(enemyBarracks.x, enemyBarracks.y, `sh_bar_${s}`);
+    assert.equal(
+      state.buildings.some((b) => b.id === enemyBarracks.id && b.hp > 0),
+      true,
+      `Barracks must survive tank shot #${s}`
+    );
+  }
+  fireShellAt(enemyBarracks.x, enemyBarracks.y, 'sh_bar_4');
+  assert.equal(state.buildings.some((b) => b.id === enemyBarracks.id), false, 'Tank shell must destroy Barracks on 4th shot');
+
+  // 10 shots -> Castle destroyed (survives 1..9, gone on 10th)
+  for (let s = 1; s <= 9; s++) {
+    fireShellAt(enemyCastle.x, enemyCastle.y, `sh_cas_${s}`);
+    assert.equal(
+      state.buildings.some((b) => b.id === enemyCastle.id && b.hp > 0),
+      true,
+      `Castle must survive tank shot #${s}`
+    );
+  }
+  fireShellAt(enemyCastle.x, enemyCastle.y, 'sh_cas_10');
+  assert.equal(state.buildings.some((b) => b.id === enemyCastle.id), false, 'Tank shell must destroy Castle on 10th shot');
+});
+
+test('Guard (rifle_elite), Commando (rifle_diamond), and Scout (rifle_scout) fire 3-round bursts while rifle_square stays single-shot', () => {
+  const burstKinds = ['rifle_elite', 'rifle_diamond', 'rifle_scout'] as const;
+
+  for (const kind of burstKinds) {
+    const state = createInitialMatchState('playing', 'demo', `Burst-${kind}`, 3, { mapSeed: 90101 });
+    state.units = [];
+    state.projectiles = [];
+    const shooter = createUnit(state, kind, 'player', 2000, 1500);
+    const target = createUnit(state, 'tank', 'enemy_1', 2140, 1500);
+    state.units.push(shooter, target);
+
+    const spawnedBullets = new Set<string>();
+    let audioTriggers = 0;
+    for (let step = 0; step < 12; step++) {
+      const { events } = stepSimulation(state, 0.04);
+      audioTriggers += events.filter((e) => e.type === 'rifle' && e.unitKind === kind).length;
+      for (const prj of state.projectiles) {
+        if (prj.faction === 'player' && prj.kind === 'bullet') {
+          spawnedBullets.add(prj.id);
+        }
+      }
+    }
+    assert.equal(spawnedBullets.size, 3, `${kind} should fire 3 bullets per rapid burst volley`);
+    assert.equal(audioTriggers, 1, `${kind} should trigger burst SFX cleanly once at volley start`);
+  }
+
+  // Regular rifle_square stays single-shot
+  const sqState = createInitialMatchState('playing', 'demo', 'SingleSq', 3, { mapSeed: 90102 });
+  sqState.units = [];
+  sqState.projectiles = [];
+  const sqShooter = createUnit(sqState, 'rifle_square', 'player', 2000, 1500);
+  const sqTarget = createUnit(sqState, 'tank', 'enemy_1', 2140, 1500);
+  sqState.units.push(sqShooter, sqTarget);
+
+  const sqBullets = new Set<string>();
+  for (let step = 0; step < 12; step++) {
+    stepSimulation(sqState, 0.04);
+    for (const prj of sqState.projectiles) {
+      if (prj.faction === 'player' && prj.kind === 'bullet') {
+        sqBullets.add(prj.id);
+      }
+    }
+  }
+  assert.equal(sqBullets.size, 1, 'rifle_square should fire single shot per volley');
+});
+
+test('wall and trench segments chain continuously along angled road-like paths with prevSegmentId and angle', () => {
+  const state = createInitialMatchState('playing', 'demo', 'RoadFort', 3, { mapSeed: 90202 });
+  state.factionResources.player = { water: 9999, wheat: 9999, wood: 9999, stone: 9999 };
+  state.factionDollars.player = 500_000;
+  const pLayout = getFactionLayout(state, 'player');
+
+  const findOpenChainStart = (kind: 'wall' | 'trench', angle: number, stepLen: number) => {
+    for (let rad = 280; rad <= 540; rad += 40) {
+      for (let theta = -Math.PI; theta < Math.PI; theta += 0.25) {
+        const sx = pLayout.castleX + Math.cos(theta) * rad;
+        const sy = pLayout.castleY + Math.sin(theta) * rad;
+        let allValid = true;
+        for (let k = 0; k < 4; k++) {
+          const cx = sx + Math.cos(angle) * (k * stepLen);
+          const cy = sy + Math.sin(angle) * (k * stepLen);
+          if (!isValidBuildLocation(state, kind, 'player', cx, cy)) {
+            allValid = false;
+            break;
+          }
+        }
+        if (allValid) return { sx, sy };
+      }
+    }
+    return null;
+  };
+
+  // Place chained diagonal 3D brown wall segments (34px spacing)
+  const diagAngle = Math.PI / 4;
+  const wallStart = findOpenChainStart('wall', diagAngle, 34);
+  assert.ok(wallStart, 'Expected open territory spot for diagonal wall line');
+  let prevWallId: string | null = null;
+  for (let i = 0; i < 4; i++) {
+    const wx = wallStart.sx + Math.cos(diagAngle) * (i * 34);
+    const wy = wallStart.sy + Math.sin(diagAngle) * (i * 34);
+    const res = placeBuilding(state, 'wall', 'player', wx, wy, true, {
+      angle: diagAngle,
+      prevSegmentId: prevWallId,
+    });
+    assert.equal(res.ok, true, `Wall segment ${i} failed: ${res.reason}`);
+    assert.equal(res.building?.prevSegmentId, prevWallId);
+    assert.ok(Math.abs((res.building?.angle ?? 0) - diagAngle) < 0.001);
+    prevWallId = res.building!.id;
+  }
+
+  // Place chained curved/angled trenches (38px spacing)
+  const tAngle = -Math.PI / 6;
+  const trenchStart = findOpenChainStart('trench', tAngle, 38);
+  assert.ok(trenchStart, 'Expected open territory spot for angled trench line');
+  let prevTrenchId: string | null = null;
+  for (let i = 0; i < 4; i++) {
+    const tx = trenchStart.sx + Math.cos(tAngle) * (i * 38);
+    const ty = trenchStart.sy + Math.sin(tAngle) * (i * 38);
+    const res = placeBuilding(state, 'trench', 'player', tx, ty, true, {
+      angle: tAngle,
+      prevSegmentId: prevTrenchId,
+    });
+    assert.equal(res.ok, true, `Trench segment ${i} failed: ${res.reason}`);
+    assert.equal(res.building?.prevSegmentId, prevTrenchId);
+    assert.ok(Math.abs((res.building?.angle ?? 0) - tAngle) < 0.001);
+    prevTrenchId = res.building!.id;
+  }
+});
+
+
+

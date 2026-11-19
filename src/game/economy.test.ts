@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BASE_COIN_PRICE_USD,
+  BUILDING_BLUEPRINTS,
+  DEMO_BUILDING_DOLLAR_COSTS,
   DEMO_UNIT_DOLLAR_COSTS,
+  LIVE_BUILDING_DOLLAR_COSTS,
   LIVE_UNIT_DOLLAR_COSTS,
   MIN_COIN_PRICE_USD,
+  MISSILE_BLUEPRINTS,
   applyCoinPurchase,
   calculateNextCoinPrice,
   calculateUsdCost,
@@ -13,7 +17,9 @@ import {
   computeRationEfficiency,
   convertDepositUsdToGameDollars,
   deductBuildingCost,
+  deductBuildingFull,
   deductUnitFull,
+  getSystemResourcePrices,
   spendWalletCoins,
 } from './economy';
 import { WalletProfile } from './types';
@@ -61,13 +67,25 @@ test('buying and spending coins updates wallet balance and USD totals accurately
   assert.equal(overSpent.updatedProfile.coinBalance, 15);
 });
 
-test('natural resources (wood & stone) govern building affordability and deduction', () => {
-  const rich = { water: 100, wheat: 100, wood: 90, stone: 70 };
-  assert.equal(canAffordBuilding(rich, 'barracks'), true);
-  const after = deductBuildingCost(rich, 'barracks');
-  assert.equal(after.wood, 15);
-  assert.equal(after.stone, 5);
-  assert.equal(canAffordBuilding(after, 'house'), false);
+test('only farm & quarry cost wood/stone ($0 dollars); other buildings cost dollars only', () => {
+  const zeroDollars = 0;
+  const starterRes = { water: 100, wheat: 100, wood: 90, stone: 70 };
+  // Farm & Quarry require resources only and $0 dollars
+  assert.equal(canAffordBuilding(starterRes, 'farm', zeroDollars, 'demo'), true);
+  assert.equal(canAffordBuilding(starterRes, 'quarry', zeroDollars, 'demo'), true);
+  assert.equal(canAffordBuilding(starterRes, 'house', zeroDollars, 'demo'), false);
+
+  const afterFarm = deductBuildingCost(starterRes, 'farm');
+  assert.equal(afterFarm.wood, 40);
+  assert.equal(afterFarm.stone, 45);
+  assert.equal(canAffordBuilding(afterFarm, 'farm', zeroDollars, 'demo'), false);
+
+  // House/Barracks require dollars and 0 wood/stone
+  const zeroRes = { water: 0, wheat: 0, wood: 0, stone: 0 };
+  assert.equal(canAffordBuilding(zeroRes, 'house', 2500, 'demo'), true);
+  const afterHouse = deductBuildingFull(zeroRes, 3000, 'house', 'demo');
+  assert.equal(afterHouse.dollars, 500);
+  assert.equal(afterHouse.resources.wood, 0);
 });
 
 test('water and wheat govern ration efficiency up to 100%', () => {
@@ -79,11 +97,13 @@ test('water and wheat govern ration efficiency up to 100%', () => {
 });
 
 test('Randor Demo and Live unit dollar scales and $1-$1000 deposit 4x conversion', () => {
-  assert.equal(DEMO_UNIT_DOLLAR_COSTS.tank, 25000);
+  assert.equal(DEMO_UNIT_DOLLAR_COSTS.tank, 50000);
+  assert.equal(DEMO_UNIT_DOLLAR_COSTS.bomber, 12000);
   assert.equal(DEMO_UNIT_DOLLAR_COSTS.rifle_scout, 1000);
   assert.equal(DEMO_UNIT_DOLLAR_COSTS.rifle_elite, 5000);
 
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.tank, 100);
+  assert.equal(LIVE_UNIT_DOLLAR_COSTS.bomber, 65);
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.rifle_scout, 5);
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.rifle_elite, 50);
 
@@ -94,9 +114,43 @@ test('Randor Demo and Live unit dollar scales and $1-$1000 deposit 4x conversion
   assert.equal(convertDepositUsdToGameDollars(0), 0);
 
   const res = { water: 500, wheat: 500, wood: 500, stone: 500 };
-  assert.equal(canAffordUnitFull(res, 24000, 'tank', 'demo'), false);
-  assert.equal(canAffordUnitFull(res, 25000, 'tank', 'demo'), true);
-  const deducted = deductUnitFull(res, 30000, 'tank', 'demo');
+  assert.equal(canAffordUnitFull(res, 49000, 'tank', 'demo'), false);
+  assert.equal(canAffordUnitFull(res, 50000, 'tank', 'demo'), true);
+  const deducted = deductUnitFull(res, 55000, 'tank', 'demo');
   assert.equal(deducted.dollars, 5000);
 });
+
+test('building dollar costs, 10x reduced resource prices, and missile blueprints match Randor specs', () => {
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.barracks, 1_000_000);
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.house, 2500);
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.apartment, 6000);
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.farm, 0);
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.quarry, 0);
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.wall, 500);
+  assert.equal(DEMO_BUILDING_DOLLAR_COSTS.trench, 1000);
+  assert.equal(LIVE_BUILDING_DOLLAR_COSTS.farm, 0);
+  assert.equal(LIVE_BUILDING_DOLLAR_COSTS.quarry, 0);
+  assert.equal(LIVE_BUILDING_DOLLAR_COSTS.barracks, 250);
+
+  assert.equal(BUILDING_BLUEPRINTS.house.woodCost, 0);
+  assert.equal(BUILDING_BLUEPRINTS.apartment.woodCost, 0);
+  assert.equal(BUILDING_BLUEPRINTS.barracks.woodCost, 0);
+  assert.equal(BUILDING_BLUEPRINTS.wall.stoneCost, 0);
+  assert.equal(BUILDING_BLUEPRINTS.trench.woodCost, 0);
+  assert.ok(BUILDING_BLUEPRINTS.farm.woodCost > 0 && BUILDING_BLUEPRINTS.quarry.stoneCost > 0);
+
+  const demoPrices = getSystemResourcePrices('demo', 0);
+  assert.ok(demoPrices.wood.sellPerUnit >= 80 && demoPrices.wood.sellPerUnit <= 140);
+  assert.ok(demoPrices.stone.buyPerUnit >= 120 && demoPrices.stone.buyPerUnit <= 180);
+  const livePrices = getSystemResourcePrices('live', 0);
+  assert.ok(livePrices.wood.sellPerUnit > 0.01 && livePrices.wood.sellPerUnit < 0.06);
+
+  assert.equal(MISSILE_BLUEPRINTS.missile_1.costDollars, 1_000_000);
+  assert.equal(MISSILE_BLUEPRINTS.missile_1.rangeKm, 2000);
+  assert.equal(MISSILE_BLUEPRINTS.missile_2.costDollars, 5_000_000);
+  assert.equal(MISSILE_BLUEPRINTS.missile_2.rangeKm, 5000);
+  assert.equal(MISSILE_BLUEPRINTS.missile_3.costDollars, 10_000_000);
+  assert.equal(MISSILE_BLUEPRINTS.missile_3.rangeKm, 10000);
+});
+
 

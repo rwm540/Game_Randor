@@ -3,6 +3,7 @@ import {
   CoinMarketState,
   CoinPurchaseRecord,
   GameMode,
+  MissileKind,
   ResourceNodeKind,
   Resources,
   UnitKind,
@@ -18,7 +19,7 @@ export const MAX_LIVE_DEPOSIT_USD = 1000;
 
 /**
  * Demo mode high-scale dollar pricing:
- * - Heavy Tank: $25,000
+ * - Heavy Tank: $50,000
  * - Infantry units: $1,000 to $5,000
  */
 export const DEMO_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
@@ -26,7 +27,8 @@ export const DEMO_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
   rifle_square: 2000,
   rifle_diamond: 3500,
   rifle_elite: 5000,
-  tank: 25000,
+  bomber: 12000,
+  tank: 50000,
 };
 
 /**
@@ -39,12 +41,87 @@ export const LIVE_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
   rifle_square: 15,
   rifle_diamond: 30,
   rifle_elite: 50,
+  bomber: 65,
   tank: 100,
 };
 
 export function getUnitDollarCost(kind: UnitKind, mode: GameMode): number {
   return mode === 'demo' ? DEMO_UNIT_DOLLAR_COSTS[kind] : LIVE_UNIT_DOLLAR_COSTS[kind];
 }
+
+export const DEMO_BUILDING_DOLLAR_COSTS: Record<BuildingKind, number> = {
+  castle: 0,
+  house: 2500,
+  apartment: 6000,
+  barracks: 1_000_000,
+  farm: 0,
+  quarry: 0,
+  wall: 500,
+  trench: 1000,
+};
+
+export const LIVE_BUILDING_DOLLAR_COSTS: Record<BuildingKind, number> = {
+  castle: 0,
+  house: 5,
+  apartment: 12,
+  barracks: 250,
+  farm: 0,
+  quarry: 0,
+  wall: 1,
+  trench: 2,
+};
+
+export function getBuildingDollarCost(kind: BuildingKind, mode: GameMode): number {
+  return mode === 'demo' ? DEMO_BUILDING_DOLLAR_COSTS[kind] : LIVE_BUILDING_DOLLAR_COSTS[kind];
+}
+
+export interface MissileBlueprint {
+  kind: MissileKind;
+  labelFa: string;
+  labelEn: string;
+  costDollars: number;
+  rangeKm: number;
+  speed: number;
+  blastRadius: number;
+  unitDamage: number;
+  buildingDamage: number;
+}
+
+export const MISSILE_BLUEPRINTS: Record<MissileKind, MissileBlueprint> = {
+  missile_1: {
+    kind: 'missile_1',
+    labelFa: 'موشک تاکتیکی ۱',
+    labelEn: 'Tactical Missile I',
+    costDollars: 1_000_000,
+    rangeKm: 2000,
+    speed: 840,
+    blastRadius: 155,
+    unitDamage: 520,
+    buildingDamage: 540,
+  },
+  missile_2: {
+    kind: 'missile_2',
+    labelFa: 'موشک بالستیک ۲',
+    labelEn: 'Ballistic Missile II',
+    costDollars: 5_000_000,
+    rangeKm: 5000,
+    speed: 960,
+    blastRadius: 235,
+    unitDamage: 1050,
+    buildingDamage: 1050,
+  },
+  missile_3: {
+    kind: 'missile_3',
+    labelFa: 'موشک قاره‌پیمای ۳',
+    labelEn: 'Strategic ICBM III',
+    costDollars: 10_000_000,
+    rangeKm: 10000,
+    speed: 1120,
+    blastRadius: 340,
+    unitDamage: 1850,
+    buildingDamage: 1900,
+  },
+};
 
 /**
  * Converts a real USD Polygon deposit ($1 to $1,000) into in-game dollars.
@@ -79,39 +156,39 @@ export function getSystemResourcePrices(
   if (mode === 'demo') {
     return {
       water: {
-        buyPerUnit: Math.round(32 * (1 + waveA)),
-        sellPerUnit: Math.round(22 * (1 + waveA)),
+        buyPerUnit: Math.round(92 * (1 + waveA)),
+        sellPerUnit: Math.round(70 * (1 + waveA)),
       },
       wheat: {
-        buyPerUnit: Math.round(36 * (1 - waveB)),
-        sellPerUnit: Math.round(25 * (1 - waveB)),
+        buyPerUnit: Math.round(98 * (1 - waveB)),
+        sellPerUnit: Math.round(76 * (1 - waveB)),
       },
       wood: {
-        buyPerUnit: Math.round(44 * (1 + waveB)),
-        sellPerUnit: Math.round(30 * (1 + waveB)),
+        buyPerUnit: Math.round(125 * (1 + waveB)),
+        sellPerUnit: Math.round(98 * (1 + waveB)),
       },
       stone: {
-        buyPerUnit: Math.round(52 * (1 - waveA)),
-        sellPerUnit: Math.round(36 * (1 - waveA)),
+        buyPerUnit: Math.round(150 * (1 - waveA)),
+        sellPerUnit: Math.round(120 * (1 - waveA)),
       },
     };
   }
   return {
     water: {
-      buyPerUnit: Number((0.18 * (1 + waveA)).toFixed(2)),
-      sellPerUnit: Number((0.12 * (1 + waveA)).toFixed(2)),
+      buyPerUnit: Number((0.028 * (1 + waveA)).toFixed(3)),
+      sellPerUnit: Number((0.02 * (1 + waveA)).toFixed(3)),
     },
     wheat: {
-      buyPerUnit: Number((0.20 * (1 - waveB)).toFixed(2)),
-      sellPerUnit: Number((0.14 * (1 - waveB)).toFixed(2)),
+      buyPerUnit: Number((0.032 * (1 - waveB)).toFixed(3)),
+      sellPerUnit: Number((0.024 * (1 - waveB)).toFixed(3)),
     },
     wood: {
-      buyPerUnit: Number((0.24 * (1 + waveB)).toFixed(2)),
-      sellPerUnit: Number((0.17 * (1 + waveB)).toFixed(2)),
+      buyPerUnit: Number((0.038 * (1 + waveB)).toFixed(3)),
+      sellPerUnit: Number((0.028 * (1 + waveB)).toFixed(3)),
     },
     stone: {
-      buyPerUnit: Number((0.28 * (1 - waveA)).toFixed(2)),
-      sellPerUnit: Number((0.20 * (1 - waveA)).toFixed(2)),
+      buyPerUnit: Number((0.046 * (1 - waveA)).toFixed(3)),
+      sellPerUnit: Number((0.034 * (1 - waveA)).toFixed(3)),
     },
   };
 }
@@ -142,8 +219,8 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodCost: 0,
     stoneCost: 0,
     maxHp: 1400,
-    width: 112,
-    height: 136,
+    width: 148,
+    height: 112,
     popBonus: 8,
     waterPerSec: 1.5,
     wheatPerSec: 1.5,
@@ -154,12 +231,12 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'house',
     labelFa: 'خانه مسکونی',
     labelEn: 'House',
-    roleHint: '+۶ ظرفیت نیرو · چوب و سنگ',
-    woodCost: 45,
-    stoneCost: 30,
+    roleHint: '+۶ ظرفیت نیرو · ساخت با دلار',
+    woodCost: 0,
+    stoneCost: 0,
     maxHp: 320,
-    width: 72,
-    height: 76,
+    width: 86,
+    height: 62,
     popBonus: 6,
     waterPerSec: 0,
     wheatPerSec: 0,
@@ -170,11 +247,11 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'apartment',
     labelFa: 'برج مسکونی',
     labelEn: 'Apartment',
-    roleHint: '+۱۴ ظرفیت نیرو · پادگان پشتیبانی',
-    woodCost: 90,
-    stoneCost: 85,
+    roleHint: '+۱۴ ظرفیت نیرو · ساخت با دلار',
+    woodCost: 0,
+    stoneCost: 0,
     maxHp: 560,
-    width: 74,
+    width: 78,
     height: 120,
     popBonus: 14,
     waterPerSec: 0.5,
@@ -186,12 +263,12 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'barracks',
     labelFa: 'پادگان نظامی',
     labelEn: 'Barracks',
-    roleHint: 'اعزام تفنگدار و تانک',
-    woodCost: 75,
-    stoneCost: 65,
-    maxHp: 520,
-    width: 112,
-    height: 96,
+    roleHint: 'اعزام تفنگدار و تانک · ساخت با دلار',
+    woodCost: 0,
+    stoneCost: 0,
+    maxHp: 580,
+    width: 136,
+    height: 82,
     popBonus: 2,
     waterPerSec: 0,
     wheatPerSec: 0,
@@ -202,7 +279,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'farm',
     labelFa: 'مزرعه گندم و چاه آب',
     labelEn: 'Wheat & Water Well',
-    roleHint: 'تولید غذا (آب و گندم)',
+    roleHint: 'تولید غذا (آب و گندم) · بدون نیاز به دلار',
     woodCost: 50,
     stoneCost: 25,
     maxHp: 280,
@@ -218,7 +295,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'quarry',
     labelFa: 'کارگاه چوب و سنگ',
     labelEn: 'Timber & Stone Yard',
-    roleHint: 'استخراج منابع طبیعی ساخت‌وساز',
+    roleHint: 'استخراج منابع طبیعی · بدون نیاز به دلار',
     woodCost: 40,
     stoneCost: 40,
     maxHp: 340,
@@ -229,6 +306,38 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     wheatPerSec: 0,
     woodPerSec: 3.2,
     stonePerSec: 2.8,
+  },
+  wall: {
+    kind: 'wall',
+    labelFa: 'دیوار دفاعی سه‌بعدی',
+    labelEn: '3D Fort Wall',
+    roleHint: 'ضد گلوله پیاده · فقط با تانک تخریب می‌شود',
+    woodCost: 0,
+    stoneCost: 0,
+    maxHp: 260,
+    width: 52,
+    height: 44,
+    popBonus: 0,
+    waterPerSec: 0,
+    wheatPerSec: 0,
+    woodPerSec: 0,
+    stonePerSec: 0,
+  },
+  trench: {
+    kind: 'trench',
+    labelFa: 'سنگر جبهه (گونی)',
+    labelEn: 'Sandbag Trench',
+    roleHint: 'پناهگاه خط مقدم (-۳۵٪ خسارت نیروها)',
+    woodCost: 0,
+    stoneCost: 0,
+    maxHp: 310,
+    width: 64,
+    height: 40,
+    popBonus: 0,
+    waterPerSec: 0,
+    wheatPerSec: 0,
+    woodPerSec: 0,
+    stonePerSec: 0,
   },
 };
 
@@ -272,7 +381,7 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     kind: 'rifle_diamond',
     labelFa: 'تکاور الماس',
     labelEn: 'Diamond Ranger',
-    roleHint: 'برد بلند · دقت بالا',
+    roleHint: 'تیراندازی رگباری · برد بلند',
     waterCost: 18,
     wheatCost: 20,
     woodCost: 12,
@@ -289,7 +398,7 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     kind: 'rifle_scout',
     labelFa: 'پیشرو سریع',
     labelEn: 'Scout Rifle',
-    roleHint: 'سرعت بالا · یورش جناحی',
+    roleHint: 'تیراندازی رگباری · یورش سریع',
     waterCost: 12,
     wheatCost: 12,
     woodCost: 6,
@@ -306,7 +415,7 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     kind: 'rifle_elite',
     labelFa: 'گارد ویژه آبی',
     labelEn: 'Vanguard Elite',
-    roleHint: 'زره قوی · شلیک سنگین',
+    roleHint: 'زره قوی · شلیک رگباری سنگین',
     waterCost: 24,
     wheatCost: 26,
     woodCost: 15,
@@ -319,11 +428,28 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     speed: 76,
     radius: 18,
   },
+  bomber: {
+    kind: 'bomber',
+    labelFa: 'توپ‌انداز (بمب‌افکن)',
+    labelEn: 'Bomber',
+    roleHint: 'ضدتانک سنگین · نابودی تانک با ۲ شلیک',
+    waterCost: 22,
+    wheatCost: 24,
+    woodCost: 22,
+    stoneCost: 26,
+    trainTime: 3.8,
+    maxHp: 95,
+    damage: 145,
+    range: 240,
+    fireRate: 1.75,
+    speed: 68,
+    radius: 19,
+  },
   tank: {
     kind: 'tank',
     labelFa: 'تانک زرهی سنگین',
     labelEn: 'Heavy Battle Tank',
-    roleHint: 'توپ سنگین · تخریب قلعه و صف دشمن',
+    roleHint: 'توپ سنگین · تخریب دیوار، قلعه و صف دشمن',
     waterCost: 25,
     wheatCost: 25,
     woodCost: 45,
@@ -366,9 +492,17 @@ export const COIN_SUPPLY_PACKS: CoinSupplyPack[] = [
   },
 ];
 
-export function canAffordBuilding(resources: Resources, kind: BuildingKind): boolean {
+export function canAffordBuilding(
+  resources: Resources,
+  kind: BuildingKind,
+  dollars?: number,
+  mode: GameMode = 'demo'
+): boolean {
   const bp = BUILDING_BLUEPRINTS[kind];
-  return resources.wood >= bp.woodCost && resources.stone >= bp.stoneCost;
+  const hasMaterials = resources.wood >= bp.woodCost && resources.stone >= bp.stoneCost;
+  if (!hasMaterials) return false;
+  if (dollars === undefined) return true;
+  return dollars >= getBuildingDollarCost(kind, mode);
 }
 
 export function deductBuildingCost(resources: Resources, kind: BuildingKind): Resources {
@@ -377,6 +511,19 @@ export function deductBuildingCost(resources: Resources, kind: BuildingKind): Re
     ...resources,
     wood: Math.max(0, resources.wood - bp.woodCost),
     stone: Math.max(0, resources.stone - bp.stoneCost),
+  };
+}
+
+export function deductBuildingFull(
+  resources: Resources,
+  dollars: number,
+  kind: BuildingKind,
+  mode: GameMode
+): { resources: Resources; dollars: number } {
+  const costUsd = getBuildingDollarCost(kind, mode);
+  return {
+    resources: deductBuildingCost(resources, kind),
+    dollars: Math.max(0, Math.round((dollars - costUsd) * 100) / 100),
   };
 }
 

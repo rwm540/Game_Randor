@@ -1,24 +1,29 @@
 import React, { useEffect, useRef } from 'react';
-import { BUILDING_BLUEPRINTS } from '../game/economy';
+import { BUILDING_BLUEPRINTS, MISSILE_BLUEPRINTS } from '../game/economy';
 import {
   FACTION_META,
+  areFactionsHostile,
   clearUnitSelection,
   countFactionUnits,
+  demolishBuilding,
   findFriendlyUnitAt,
   getActivePactBetween,
   getFactionColor,
   getFactionLayout,
   isValidBuildLocation,
   issueMoveArcCommand,
+  launchMissile,
   placeBuilding,
   selectUnitsInWorldRect,
   stepSimulation,
+  transferUnitsToAlliedBase,
 } from '../game/rtsEngine';
 import { getResourceLabel, t } from '../i18n/translations';
 import { CrestAtlas, SpriteAtlas, SpriteKey } from '../game/sprites';
 import { BIOME_PALETTES } from '../game/terrain';
 import { gameAudio } from '../game/audio';
 import {
+  ActiveMissile,
   Building,
   BuildingKind,
   CrestId,
@@ -31,7 +36,9 @@ import {
   FloatingPopup,
   GameMode,
   LanguageCode,
+  MissileKind,
   Particle,
+  RoadPath,
   RtsMatchState,
   TensionPhase,
   TrainingOrder,
@@ -63,11 +70,18 @@ export interface HudSnapshot {
   popCap: number;
   rationPct: number;
   selectedUnitCount: number;
+  selectedBuildingId: string | null;
   selectedBuildingKind: BuildingKind | null;
+  selectedBuildingName: string | null;
+  selectedBuildingIsDemolishable: boolean;
   selectedBarracksIndex: number | null;
   totalOwnBarracks: number;
   selectedBarracksQueueCount: number;
   activeBuildMode: BuildingKind | null;
+  activeMissileKind: MissileKind | null;
+  castleX: number;
+  castleY: number;
+  alliedBarracks: Array<{ id: string; faction: Faction; name: string; ownerLabel: string }>;
   deployBatchSize: 1 | 3 | 5;
   queueCount: number;
   playerCastleHp: number;
@@ -100,9 +114,18 @@ interface BattlefieldCanvasProps {
   onTogglePause: () => void;
   onToggleMute: () => void;
   onRestart: () => void;
-  onPlaceBuildingCmd?: (kind: BuildingKind, x: number, y: number) => void;
+  onPlaceBuildingCmd?: (
+    kind: BuildingKind,
+    x: number,
+    y: number,
+    angle?: number,
+    prevSegmentId?: string | null
+  ) => void;
   onMoveUnitsCmd?: (unitIds: string[], x: number, y: number) => void;
   onSetRallyCmd?: (buildingId: string, x: number, y: number) => void;
+  onDemolishBuildingCmd?: (buildingId: string) => void;
+  onLaunchMissileCmd?: (kind: MissileKind, x: number, y: number) => void;
+  onTransferUnitsCmd?: (unitIds: string[], targetBuildingId: string) => void;
   cameraRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>;
 }
 
@@ -134,8 +157,9 @@ function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: nu
 
 export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
   const myFaction = state.controlledFaction || 'player';
+  const pLayout = getFactionLayout(state, myFaction);
   const pCastle = state.buildings.find((b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0);
-  const selBuilding = state.buildings.find((b) => b.id === state.selectedBuildingId);
+  const selBuilding = state.buildings.find((b) => b.id === state.selectedBuildingId && b.hp > 0);
   const ownBarracks = state.buildings.filter(
     (b) => b.faction === myFaction && b.kind === 'barracks' && b.hp > 0
   );
@@ -144,6 +168,20 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     selectedBarracksPos >= 0
       ? state.trainingQueue.filter((q) => q.barracksId === ownBarracks[selectedBarracksPos].id).length
       : 0;
+  const alliedBarracks = state.buildings
+    .filter(
+      (b) =>
+        b.kind === 'barracks' &&
+        b.hp > 0 &&
+        b.faction !== myFaction &&
+        !areFactionsHostile(state, myFaction, b.faction)
+    )
+    .map((b) => ({
+      id: b.id,
+      faction: b.faction,
+      name: b.name || BUILDING_BLUEPRINTS.barracks.labelFa,
+      ownerLabel: state.factionNames?.[b.faction] || FACTION_META[b.faction].labelFa,
+    }));
   const pRes = state.factionResources[myFaction] ?? { water: 0, wheat: 0, wood: 0, stone: 0 };
   return {
     mode: state.mode,
@@ -168,11 +206,22 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     popCap: state.factionPopCap[myFaction] ?? 20,
     rationPct: Math.round((state.factionRationEfficiency[myFaction] ?? 1) * 100),
     selectedUnitCount: state.selectedUnitIds.length,
+    selectedBuildingId: selBuilding ? selBuilding.id : null,
     selectedBuildingKind: selBuilding ? selBuilding.kind : null,
+    selectedBuildingName: selBuilding
+      ? selBuilding.name || BUILDING_BLUEPRINTS[selBuilding.kind]?.labelFa || null
+      : null,
+    selectedBuildingIsDemolishable: Boolean(
+      selBuilding && selBuilding.faction === myFaction && selBuilding.kind !== 'castle'
+    ),
     selectedBarracksIndex: selectedBarracksPos >= 0 ? selectedBarracksPos + 1 : null,
     totalOwnBarracks: ownBarracks.length,
     selectedBarracksQueueCount,
     activeBuildMode: state.activeBuildMode,
+    activeMissileKind: state.activeMissileKind ?? null,
+    castleX: pCastle?.x ?? pLayout.castleX,
+    castleY: pCastle?.y ?? pLayout.castleY,
+    alliedBarracks,
     deployBatchSize: state.deployBatchSize,
     queueCount: state.trainingQueue.filter((q) => q.faction === myFaction).length,
     playerCastleHp: Math.round(pCastle?.hp ?? 0),
@@ -231,6 +280,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   onPlaceBuildingCmd,
   onMoveUnitsCmd,
   onSetRallyCmd,
+  onDemolishBuildingCmd,
+  onLaunchMissileCmd,
+  onTransferUnitsCmd,
   cameraRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -249,6 +301,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onPlaceBuildingCmd,
     onMoveUnitsCmd,
     onSetRallyCmd,
+    onDemolishBuildingCmd,
+    onLaunchMissileCmd,
+    onTransferUnitsCmd,
   });
   callbacksRef.current = {
     onHudSync,
@@ -259,6 +314,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onPlaceBuildingCmd,
     onMoveUnitsCmd,
     onSetRallyCmd,
+    onDemolishBuildingCmd,
+    onLaunchMissileCmd,
+    onTransferUnitsCmd,
   };
 
   useEffect(() => {
@@ -303,6 +361,11 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     const keysPressed = new Set<string>();
     const pointerState = {
       isDraggingMarquee: false,
+      isDragBuilding: false,
+      lastBuildDragX: 0,
+      lastBuildDragY: 0,
+      lastBuildSegmentId: null as string | null,
+      dragBuildCount: 0,
       isPanning: false,
       isDraggingMinimap: false,
       dragStartScreenX: 0,
@@ -434,20 +497,53 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     const handleTapOrClick = (wx: number, wy: number) => {
       const state = matchRef.current;
       const myFaction = state.controlledFaction || 'player';
-      if (state.activeBuildMode) {
-        if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
-          const kind = state.activeBuildMode;
-          callbacksRef.current.onPlaceBuildingCmd(kind, wx, wy);
-          state.activeBuildMode = null;
-          gameAudio.playBuild();
-          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[kind]?.labelEn || 'Build', '#1D4ED8');
+
+      if (state.activeMissileKind) {
+        const mKind = state.activeMissileKind;
+        if (state.roomCode && callbacksRef.current.onLaunchMissileCmd) {
+          callbacksRef.current.onLaunchMissileCmd(mKind, wx, wy);
+          state.activeMissileKind = null;
+          gameAudio.playMissileLaunch();
+          spawnPopup(popups, wx, wy, '🚀', '#B91C1C');
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
         }
-        const result = placeBuilding(state, state.activeBuildMode, myFaction, wx, wy);
+        const mRes = launchMissile(state, mKind, myFaction, wx, wy);
+        if (mRes.ok) {
+          gameAudio.playMissileLaunch();
+          spawnPopup(popups, wx, wy, '🚀', '#B91C1C');
+        } else if (mRes.reason) {
+          state.lastEventMessage = mRes.reason;
+          state.lastEventCounter += 1;
+        }
+        callbacksRef.current.onHudSync(buildHudSnapshot(state));
+        return;
+      }
+
+      if (state.activeBuildMode) {
+        const bKind = state.activeBuildMode;
+        const keepBuildMode = bKind === 'wall' || bKind === 'trench';
+        const myCastle = state.buildings.find(
+          (b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0
+        );
+        const tangentAngle = keepBuildMode
+          ? Math.atan2(wy - (myCastle?.y ?? wy), wx - (myCastle?.x ?? wx)) + Math.PI * 0.5
+          : undefined;
+        if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
+          callbacksRef.current.onPlaceBuildingCmd(bKind, wx, wy, tangentAngle, null);
+          if (!keepBuildMode) state.activeBuildMode = null;
+          gameAudio.playBuild();
+          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[bKind]?.labelEn || 'Build', '#1D4ED8');
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
+        const result = placeBuilding(state, bKind, myFaction, wx, wy, keepBuildMode, {
+          angle: tangentAngle,
+          prevSegmentId: null,
+        });
         if (result.ok) {
           gameAudio.playBuild();
-          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[state.activeBuildMode]?.labelFa || 'ساخت', '#1D4ED8');
+          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[bKind]?.labelFa || 'ساخت', '#1D4ED8');
         } else if (result.reason) {
           state.lastEventMessage = result.reason;
           state.lastEventCounter += 1;
@@ -480,6 +576,34 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       }
 
       if (state.selectedUnitIds.length > 0) {
+        const clickedAllyBarracks = state.buildings.find(
+          (b) =>
+            b.faction !== myFaction &&
+            b.kind === 'barracks' &&
+            b.hp > 0 &&
+            !areFactionsHostile(state, myFaction, b.faction) &&
+            Math.abs(b.x - wx) <= b.width * 0.52 &&
+            Math.abs(b.y - wy) <= b.height * 0.52
+        );
+        if (clickedAllyBarracks) {
+          if (state.roomCode && callbacksRef.current.onTransferUnitsCmd) {
+            callbacksRef.current.onTransferUnitsCmd(state.selectedUnitIds, clickedAllyBarracks.id);
+            spawnPopup(popups, clickedAllyBarracks.x, clickedAllyBarracks.y, '⇄', '#1D4ED8');
+          } else {
+            const tr = transferUnitsToAlliedBase(
+              state,
+              state.selectedUnitIds,
+              clickedAllyBarracks.id,
+              myFaction
+            );
+            if (tr.ok) {
+              spawnPopup(popups, clickedAllyBarracks.x, clickedAllyBarracks.y, '⇄', '#1D4ED8');
+            }
+          }
+          gameAudio.playBuild();
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
         triggerMoveOrder(state, wx, wy);
       }
     };
@@ -510,11 +634,39 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       if (e.button === 2) {
         pointerState.isDraggingMarquee = false;
+        pointerState.isDragBuilding = false;
+        if (state.activeMissileKind) {
+          state.activeMissileKind = null;
+          spawnPopup(popups, wx, wy, '✕', '#64748B');
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
         if (state.activeBuildMode) {
           state.activeBuildMode = null;
           spawnPopup(popups, wx, wy, '✕', '#64748B');
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
+        }
+        if (state.selectedUnitIds.length > 0) {
+          const clickedAllyBarracks = state.buildings.find(
+            (b) =>
+              b.faction !== myFaction &&
+              b.kind === 'barracks' &&
+              b.hp > 0 &&
+              !areFactionsHostile(state, myFaction, b.faction) &&
+              Math.abs(b.x - wx) <= b.width * 0.52 &&
+              Math.abs(b.y - wy) <= b.height * 0.52
+          );
+          if (clickedAllyBarracks) {
+            if (state.roomCode && callbacksRef.current.onTransferUnitsCmd) {
+              callbacksRef.current.onTransferUnitsCmd(state.selectedUnitIds, clickedAllyBarracks.id);
+            } else {
+              transferUnitsToAlliedBase(state, state.selectedUnitIds, clickedAllyBarracks.id, myFaction);
+            }
+            spawnPopup(popups, clickedAllyBarracks.x, clickedAllyBarracks.y, '⇄', '#1D4ED8');
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+            return;
+          }
         }
         if (clearUnitSelection(state)) {
           spawnPopup(popups, wx, wy, '✕', '#64748B');
@@ -549,8 +701,20 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       }
 
       if (e.button === 0) {
-        if (state.activeBuildMode) {
+        if (state.activeMissileKind) {
           handleTapOrClick(wx, wy);
+          return;
+        }
+        if (state.activeBuildMode) {
+          if (state.activeBuildMode === 'wall' || state.activeBuildMode === 'trench') {
+            pointerState.isDragBuilding = true;
+            pointerState.lastBuildDragX = wx;
+            pointerState.lastBuildDragY = wy;
+            pointerState.lastBuildSegmentId = null;
+            pointerState.dragBuildCount = 0;
+          } else {
+            handleTapOrClick(wx, wy);
+          }
           return;
         }
 
@@ -563,6 +727,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     };
 
     const handleMouseMove = (e: MouseEvent) => {
+      const state = matchRef.current;
       const { sx, sy, wx, wy } = screenToWorld(e.clientX, e.clientY);
       pointerState.hoverWorldX = wx;
       pointerState.hoverWorldY = wy;
@@ -576,6 +741,74 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         pointerState.panLastY = sy;
         cameraRef.current.x -= dx / cameraRef.current.zoom;
         cameraRef.current.y -= dy / cameraRef.current.zoom;
+      } else if (
+        pointerState.isDragBuilding &&
+        (state.activeBuildMode === 'wall' || state.activeBuildMode === 'trench')
+      ) {
+        const bKind = state.activeBuildMode;
+        const stepLen = bKind === 'wall' ? 34 : 38;
+        let dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
+        if (dist >= stepLen) {
+          const myFacNow = state.controlledFaction || 'player';
+          while (dist >= stepLen) {
+            const ang = Math.atan2(
+              wy - pointerState.lastBuildDragY,
+              wx - pointerState.lastBuildDragX
+            );
+            if (pointerState.dragBuildCount === 0) {
+              if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
+                callbacksRef.current.onPlaceBuildingCmd(
+                  bKind,
+                  pointerState.lastBuildDragX,
+                  pointerState.lastBuildDragY,
+                  ang,
+                  null
+                );
+              } else {
+                const firstRes = placeBuilding(
+                  state,
+                  bKind,
+                  myFacNow,
+                  pointerState.lastBuildDragX,
+                  pointerState.lastBuildDragY,
+                  true,
+                  { angle: ang, prevSegmentId: null }
+                );
+                if (firstRes.ok && firstRes.building) {
+                  pointerState.lastBuildSegmentId = firstRes.building.id;
+                  gameAudio.playBuild();
+                }
+              }
+              pointerState.dragBuildCount += 1;
+            }
+            const nx = pointerState.lastBuildDragX + Math.cos(ang) * stepLen;
+            const ny = pointerState.lastBuildDragY + Math.sin(ang) * stepLen;
+            pointerState.lastBuildDragX = nx;
+            pointerState.lastBuildDragY = ny;
+            if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
+              callbacksRef.current.onPlaceBuildingCmd(
+                bKind,
+                nx,
+                ny,
+                ang,
+                pointerState.lastBuildSegmentId
+              );
+              gameAudio.playBuild();
+            } else {
+              const nextRes = placeBuilding(state, bKind, myFacNow, nx, ny, true, {
+                angle: ang,
+                prevSegmentId: pointerState.lastBuildSegmentId,
+              });
+              if (nextRes.ok && nextRes.building) {
+                pointerState.lastBuildSegmentId = nextRes.building.id;
+                gameAudio.playBuild();
+              }
+            }
+            pointerState.dragBuildCount += 1;
+            dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
+          }
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+        }
       } else if (pointerState.isDraggingMarquee) {
         pointerState.dragCurrentScreenX = sx;
         pointerState.dragCurrentScreenY = sy;
@@ -584,6 +817,16 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
     const handleMouseUp = (e: MouseEvent) => {
       const state = matchRef.current;
+      if (pointerState.isDragBuilding) {
+        pointerState.isDragBuilding = false;
+        const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+        if (pointerState.dragBuildCount === 0) {
+          handleTapOrClick(wx, wy);
+        }
+        pointerState.lastBuildSegmentId = null;
+        pointerState.dragBuildCount = 0;
+        return;
+      }
       if (pointerState.isDraggingMinimap) {
         pointerState.isDraggingMinimap = false;
         return;
@@ -658,8 +901,21 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           return;
         }
 
-        if (state.activeBuildMode) {
+        if (state.activeMissileKind) {
           handleTapOrClick(wx, wy);
+          return;
+        }
+
+        if (state.activeBuildMode) {
+          if (state.activeBuildMode === 'wall' || state.activeBuildMode === 'trench') {
+            pointerState.isDragBuilding = true;
+            pointerState.lastBuildDragX = wx;
+            pointerState.lastBuildDragY = wy;
+            pointerState.lastBuildSegmentId = null;
+            pointerState.dragBuildCount = 0;
+          } else {
+            handleTapOrClick(wx, wy);
+          }
           return;
         }
 
@@ -681,11 +937,19 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           longPressTimer = null;
           const liveState = matchRef.current;
           if (liveState.phase !== 'playing') return;
-          if (liveState.activeBuildMode) {
+          if (liveState.activeMissileKind) {
+            liveState.activeMissileKind = null;
+            pointerState.longPressTriggered = true;
+            pointerState.isDraggingMarquee = false;
+            pointerState.isPanning = false;
+            spawnPopup(popups, wx, wy, '✕', '#64748B');
+            callbacksRef.current.onHudSync(buildHudSnapshot(liveState));
+          } else if (liveState.activeBuildMode) {
             liveState.activeBuildMode = null;
             pointerState.longPressTriggered = true;
             pointerState.isDraggingMarquee = false;
             pointerState.isPanning = false;
+            pointerState.isDragBuilding = false;
             spawnPopup(popups, wx, wy, '✕', '#64748B');
             callbacksRef.current.onHudSync(buildHudSnapshot(liveState));
           } else if (clearUnitSelection(liveState)) {
@@ -751,6 +1015,74 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           pointerState.panLastY = sy;
           cameraRef.current.x -= dx / cameraRef.current.zoom;
           cameraRef.current.y -= dy / cameraRef.current.zoom;
+        } else if (
+          pointerState.isDragBuilding &&
+          (state.activeBuildMode === 'wall' || state.activeBuildMode === 'trench')
+        ) {
+          const bKind = state.activeBuildMode;
+          const stepLen = bKind === 'wall' ? 34 : 38;
+          let dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
+          if (dist >= stepLen) {
+            const myFacNow = state.controlledFaction || 'player';
+            while (dist >= stepLen) {
+              const ang = Math.atan2(
+                wy - pointerState.lastBuildDragY,
+                wx - pointerState.lastBuildDragX
+              );
+              if (pointerState.dragBuildCount === 0) {
+                if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
+                  callbacksRef.current.onPlaceBuildingCmd(
+                    bKind,
+                    pointerState.lastBuildDragX,
+                    pointerState.lastBuildDragY,
+                    ang,
+                    null
+                  );
+                } else {
+                  const firstRes = placeBuilding(
+                    state,
+                    bKind,
+                    myFacNow,
+                    pointerState.lastBuildDragX,
+                    pointerState.lastBuildDragY,
+                    true,
+                    { angle: ang, prevSegmentId: null }
+                  );
+                  if (firstRes.ok && firstRes.building) {
+                    pointerState.lastBuildSegmentId = firstRes.building.id;
+                    gameAudio.playBuild();
+                  }
+                }
+                pointerState.dragBuildCount += 1;
+              }
+              const nx = pointerState.lastBuildDragX + Math.cos(ang) * stepLen;
+              const ny = pointerState.lastBuildDragY + Math.sin(ang) * stepLen;
+              pointerState.lastBuildDragX = nx;
+              pointerState.lastBuildDragY = ny;
+              if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
+                callbacksRef.current.onPlaceBuildingCmd(
+                  bKind,
+                  nx,
+                  ny,
+                  ang,
+                  pointerState.lastBuildSegmentId
+                );
+                gameAudio.playBuild();
+              } else {
+                const nextRes = placeBuilding(state, bKind, myFacNow, nx, ny, true, {
+                  angle: ang,
+                  prevSegmentId: pointerState.lastBuildSegmentId,
+                });
+                if (nextRes.ok && nextRes.building) {
+                  pointerState.lastBuildSegmentId = nextRes.building.id;
+                  gameAudio.playBuild();
+                }
+              }
+              pointerState.dragBuildCount += 1;
+              dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
+            }
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          }
         } else if (pointerState.isDraggingMarquee) {
           pointerState.dragCurrentScreenX = sx;
           pointerState.dragCurrentScreenY = sy;
@@ -760,14 +1092,31 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
     const handleTouchEnd = (e: TouchEvent) => {
       cancelLongPress();
+      const wasDragBuilding = pointerState.isDragBuilding;
+      const placedInDrag = pointerState.dragBuildCount;
+      pointerState.isDragBuilding = false;
+      pointerState.lastBuildSegmentId = null;
+      pointerState.dragBuildCount = 0;
       const state = matchRef.current;
+      if (wasDragBuilding && placedInDrag === 0 && e.touches.length === 0) {
+        const ch = e.changedTouches[0];
+        if (ch && state.phase === 'playing') {
+          const { wx, wy } = screenToWorld(ch.clientX, ch.clientY);
+          handleTapOrClick(wx, wy);
+        }
+        return;
+      }
       if (e.touches.length > 0) {
         if (
           !pointerState.twoFingerMoved &&
           performance.now() - pointerState.twoFingerTapStart < 320 &&
           state.phase === 'playing'
         ) {
-          if (state.activeBuildMode) {
+          if (state.activeMissileKind) {
+            state.activeMissileKind = null;
+            pointerState.twoFingerCancelLock = true;
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          } else if (state.activeBuildMode) {
             state.activeBuildMode = null;
             pointerState.twoFingerCancelLock = true;
             callbacksRef.current.onHudSync(buildHudSnapshot(state));
@@ -848,6 +1197,11 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       if (code === 'Escape' || code === 'KeyP') {
         if (code === 'Escape') {
+          if (state.activeMissileKind) {
+            state.activeMissileKind = null;
+            callbacksRef.current.onHudSync(buildHudSnapshot(state));
+            return;
+          }
           if (state.activeBuildMode) {
             state.activeBuildMode = null;
             callbacksRef.current.onHudSync(buildHudSnapshot(state));
@@ -861,6 +1215,24 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         if (state.phase === 'playing' || state.phase === 'paused') {
           e.preventDefault();
           callbacksRef.current.onTogglePause();
+          return;
+        }
+      }
+
+      if ((code === 'Delete' || code === 'Backspace') && state.phase === 'playing' && state.selectedBuildingId) {
+        const myFac = state.controlledFaction || 'player';
+        const sel = state.buildings.find(
+          (b) => b.id === state.selectedBuildingId && b.faction === myFac && b.kind !== 'castle' && b.hp > 0
+        );
+        if (sel) {
+          e.preventDefault();
+          if (state.roomCode && callbacksRef.current.onDemolishBuildingCmd) {
+            callbacksRef.current.onDemolishBuildingCmd(sel.id);
+          } else {
+            demolishBuilding(state, sel.id, myFac);
+          }
+          spawnPopup(popups, sel.x, sel.y, '✕', '#B91C1C');
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
         }
       }
@@ -889,6 +1261,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       cancelLongPress();
       keysPressed.clear();
       pointerState.isDraggingMarquee = false;
+      pointerState.isDragBuilding = false;
       pointerState.isPanning = false;
       pointerState.isDraggingMinimap = false;
       pointerState.pinchStartDist = 0;
@@ -916,6 +1289,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     let rafId = 0;
     let timeoutId: number | null = null;
     let disposed = false;
+    const seenMpProjectileIds = new Set<string>();
+    const seenMpMissileIds = new Set<string>();
+    const seenMpDeadUnitIds = new Set<string>();
 
     const loop = (now: number) => {
       if (disposed) return;
@@ -946,8 +1322,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       if (state.phase === 'playing' && !state.roomCode) {
         const { events } = stepSimulation(state, dt, particles);
         for (const ev of events) {
-          if (ev.type === 'rifle') gameAudio.playRifle();
+          if (ev.type === 'rifle') gameAudio.playRifle(ev.unitKind);
           else if (ev.type === 'cannon') gameAudio.playCannon();
+          else if (ev.type === 'missile_launch') gameAudio.playMissileLaunch();
           else if (ev.type === 'build') {
             gameAudio.playBuild();
             spawnPopup(popups, ev.x, ev.y - 24, '✓', '#1D4ED8');
@@ -955,6 +1332,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
             gameAudio.playCoin();
             spawnPopup(popups, ev.x, ev.y - 18, '+$0.50', '#15803D');
           } else if (ev.type === 'explosion') {
+            gameAudio.playExplosion(Boolean(ev.heavy));
             for (let ei = 0; ei < explosions.length; ei++) {
               const ex = explosions[ei];
               if (!ex.active) {
@@ -963,13 +1341,51 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
                 ex.y = ev.y;
                 ex.life = 0.42;
                 ex.maxLife = 0.42;
-                ex.maxRadius = 46;
+                ex.maxRadius = ev.heavy ? 54 : 46;
                 break;
               }
             }
           } else if (ev.type === 'victory') gameAudio.playFanfare(true);
           else if (ev.type === 'defeat') gameAudio.playFanfare(false);
         }
+      } else if (state.phase === 'playing' && state.roomCode) {
+        const currentProjIds = new Set<string>();
+        for (const p of state.projectiles) {
+          currentProjIds.add(p.id);
+          if (!seenMpProjectileIds.has(p.id)) {
+            if (p.kind === 'bullet') gameAudio.playRifle();
+            else gameAudio.playCannon();
+          }
+        }
+        seenMpProjectileIds.clear();
+        currentProjIds.forEach((id) => seenMpProjectileIds.add(id));
+
+        const currentMissileIds = new Set<string>();
+        for (const m of state.missiles ?? []) {
+          currentMissileIds.add(m.id);
+          if (!seenMpMissileIds.has(m.id)) {
+            gameAudio.playMissileLaunch();
+          }
+        }
+        for (const prevMId of seenMpMissileIds) {
+          if (!currentMissileIds.has(prevMId)) {
+            gameAudio.playExplosion(true);
+          }
+        }
+        seenMpMissileIds.clear();
+        currentMissileIds.forEach((id) => seenMpMissileIds.add(id));
+
+        const currentDeadIds = new Set<string>();
+        for (const u of state.units) {
+          if (u.isDead) {
+            currentDeadIds.add(u.id);
+            if (!seenMpDeadUnitIds.has(u.id)) {
+              gameAudio.playExplosion(u.kind === 'tank');
+            }
+          }
+        }
+        seenMpDeadUnitIds.clear();
+        currentDeadIds.forEach((id) => seenMpDeadUnitIds.add(id));
       }
 
       for (let i = 0; i < particles.length; i++) {
@@ -1097,6 +1513,154 @@ function drawCroppedSprite(
   if (!sprite) return false;
   ctx.drawImage(sprite.canvas, cx - targetW * 0.5, cy - targetH * 0.5, targetW, targetH);
   return true;
+}
+
+function drawCroppedSpriteContain(
+  ctx: CanvasRenderingContext2D,
+  atlas: SpriteAtlas,
+  key: SpriteKey,
+  cx: number,
+  cy: number,
+  boxW: number,
+  boxH: number
+): boolean {
+  const sprite = atlas[key];
+  if (!sprite) return false;
+  const aspect = sprite.width / Math.max(1, sprite.height);
+  let drawW = boxW;
+  let drawH = drawW / aspect;
+  if (drawH > boxH) {
+    drawH = boxH;
+    drawW = drawH * aspect;
+  }
+  const bottomY = cy + boxH * 0.5;
+  ctx.drawImage(sprite.canvas, cx - drawW * 0.5, bottomY - drawH, drawW, drawH);
+  return true;
+}
+
+function renderRoads(
+  ctx: CanvasRenderingContext2D,
+  roads: RoadPath[],
+  atlas: SpriteAtlas,
+  visLeft: number,
+  visRight: number,
+  visTop: number,
+  visBottom: number,
+  worldW: number,
+  worldH: number
+): void {
+  if (!roads || roads.length === 0) return;
+
+  for (const road of roads) {
+    if (road.points.length < 2) continue;
+
+    // 1. Continuous asphalt shoulder bed + curved bend joints
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#2B2E33';
+    ctx.lineWidth = road.width + 8;
+    ctx.beginPath();
+    ctx.moveTo(road.points[0].x, road.points[0].y);
+    for (let i = 1; i < road.points.length; i++) {
+      ctx.lineTo(road.points[i].x, road.points[i].y);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = '#383C42';
+    ctx.lineWidth = road.width;
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Tile crisp road texture seamlessly along each segment
+    const spriteKey: SpriteKey =
+      road.kind === 'highway'
+        ? 'road_highway'
+        : road.kind === 'weathered'
+          ? 'road_weathered'
+          : 'road_seamless';
+    const sprite = atlas[spriteKey];
+
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const p0 = road.points[i];
+      const p1 = road.points[i + 1];
+      const minX = Math.min(p0.x, p1.x) - road.width;
+      const maxX = Math.max(p0.x, p1.x) + road.width;
+      const minY = Math.min(p0.y, p1.y) - road.width;
+      const maxY = Math.max(p0.y, p1.y) + road.width;
+      if (maxX < visLeft || minX > visRight || maxY < visTop || minY > visBottom) {
+        continue;
+      }
+
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) continue;
+      const angle = Math.atan2(dy, dx);
+
+      ctx.save();
+      ctx.translate(p0.x, p0.y);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.rect(0, -road.width * 0.5, len, road.width);
+      ctx.clip();
+
+      if (sprite) {
+        const tileW = Math.max(24, road.width * (sprite.width / Math.max(1, sprite.height)));
+        for (let x = 0; x < len; x += tileW) {
+          ctx.drawImage(sprite.canvas, x, -road.width * 0.5, tileW + 0.8, road.width);
+        }
+      } else {
+        ctx.fillStyle = '#374151';
+        ctx.fillRect(0, -road.width * 0.5, len, road.width);
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -road.width * 0.42);
+        ctx.lineTo(len, -road.width * 0.42);
+        ctx.moveTo(0, road.width * 0.42);
+        ctx.lineTo(len, road.width * 0.42);
+        ctx.stroke();
+        ctx.strokeStyle = '#F3F4F6';
+        ctx.setLineDash([16, 14]);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(len, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 3. Draw paved circular junction/turnaround discs at bends & interior endpoints
+    for (let i = 0; i < road.points.length; i++) {
+      const pt = road.points[i];
+      if (pt.x + road.width < visLeft || pt.x - road.width > visRight || pt.y + road.width < visTop || pt.y - road.width > visBottom) {
+        continue;
+      }
+      const isEdge =
+        pt.x <= 24 || pt.x >= worldW - 24 || pt.y <= 24 || pt.y >= worldH - 24;
+      if (isEdge) continue;
+      const isEndpoint = i === 0 || i === road.points.length - 1;
+      const padRadius = isEndpoint ? road.width * 0.64 : road.width * 0.52;
+      ctx.save();
+      ctx.fillStyle = '#2B2E33';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, padRadius + 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#34383E';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, padRadius, 0, Math.PI * 2);
+      ctx.fill();
+      if (isEndpoint) {
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, padRadius * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
 }
 
 function renderTree(ctx: CanvasRenderingContext2D, tree: TreeProp, now: number, zoom: number): void {
@@ -1255,6 +1819,19 @@ function renderScene(
     }
     ctx.restore();
   }
+
+  // Procedural Asphalt Roads (3 road textures)
+  renderRoads(
+    ctx,
+    state.roads ?? [],
+    atlas,
+    visLeft,
+    visRight,
+    visTop,
+    visBottom,
+    state.worldWidth,
+    state.worldHeight
+  );
 
   // Procedural Rivers & Bridges
   for (const river of state.rivers) {
@@ -1500,6 +2077,8 @@ function renderScene(
     ctx.restore();
   }
 
+  renderFortificationLines(ctx, state, visLeft, visRight, visTop, visBottom);
+
   const dict = t(lang);
   const ownBarracksIds = state.buildings
     .filter((bld) => bld.faction === myFaction && bld.kind === 'barracks' && bld.hp > 0)
@@ -1535,6 +2114,7 @@ function renderScene(
             rifle_diamond: dict.rifleDiamond,
             rifle_scout: dict.rifleScout,
             rifle_elite: dict.rifleElite,
+            bomber: dict.bomber,
             tank: dict.tank,
           };
           return map[activeOrder.unitKind];
@@ -1569,18 +2149,95 @@ function renderScene(
     ctx.fillStyle = valid ? 'rgba(21, 128, 61, 0.22)' : 'rgba(185, 28, 28, 0.26)';
     ctx.strokeStyle = valid ? '#15803D' : '#B91C1C';
     ctx.lineWidth = 2.4;
-    ctx.fillRect(
-      pointerState.hoverWorldX - bp.width * 0.5,
-      pointerState.hoverWorldY - bp.height * 0.5,
-      bp.width,
-      bp.height
-    );
-    ctx.strokeRect(
-      pointerState.hoverWorldX - bp.width * 0.5,
-      pointerState.hoverWorldY - bp.height * 0.5,
-      bp.width,
-      bp.height
-    );
+
+    if (state.activeBuildMode === 'wall' || state.activeBuildMode === 'trench') {
+      const stripWidth = state.activeBuildMode === 'wall' ? 22 : 28;
+      if (pointerState.isDragBuilding) {
+        const x0 = pointerState.lastBuildDragX;
+        const y0 = pointerState.lastBuildDragY;
+        const x1 = pointerState.hoverWorldX;
+        const y1 = pointerState.hoverWorldY;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = valid ? 'rgba(21, 128, 61, 0.35)' : 'rgba(185, 28, 28, 0.35)';
+        ctx.lineWidth = stripWidth;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+
+        ctx.setLineDash([7, 6]);
+        ctx.strokeStyle = valid ? '#15803D' : '#B91C1C';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = valid ? 'rgba(21, 128, 61, 0.38)' : 'rgba(185, 28, 28, 0.38)';
+        ctx.lineWidth = stripWidth;
+        ctx.beginPath();
+        ctx.moveTo(pointerState.hoverWorldX - 18, pointerState.hoverWorldY);
+        ctx.lineTo(pointerState.hoverWorldX + 18, pointerState.hoverWorldY);
+        ctx.stroke();
+
+        ctx.strokeStyle = valid ? '#15803D' : '#B91C1C';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pointerState.hoverWorldX, pointerState.hoverWorldY, stripWidth * 0.56, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillRect(
+        pointerState.hoverWorldX - bp.width * 0.5,
+        pointerState.hoverWorldY - bp.height * 0.5,
+        bp.width,
+        bp.height
+      );
+      ctx.strokeRect(
+        pointerState.hoverWorldX - bp.width * 0.5,
+        pointerState.hoverWorldY - bp.height * 0.5,
+        bp.width,
+        bp.height
+      );
+    }
+    ctx.restore();
+  }
+
+  if (state.activeMissileKind && state.phase === 'playing') {
+    const mbp = MISSILE_BLUEPRINTS[state.activeMissileKind];
+    const pCastle = state.buildings.find((b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0);
+    const pLay = getFactionLayout(state, myFaction);
+    const cx = pCastle?.x ?? pLay.castleX;
+    const cy = pCastle?.y ?? pLay.castleY;
+    const dist = Math.hypot(pointerState.hoverWorldX - cx, pointerState.hoverWorldY - cy);
+    const inRange = dist <= mbp.rangeKm;
+
+    ctx.save();
+    ctx.setLineDash([14, 10]);
+    ctx.strokeStyle = 'rgba(185, 28, 28, 0.55)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, mbp.rangeKm, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.setLineDash([6, 5]);
+    ctx.fillStyle = inRange ? 'rgba(22, 163, 74, 0.16)' : 'rgba(185, 28, 28, 0.2)';
+    ctx.strokeStyle = inRange ? '#15803D' : '#B91C1C';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(pointerState.hoverWorldX, pointerState.hoverWorldY, mbp.blastRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(pointerState.hoverWorldX - 18, pointerState.hoverWorldY);
+    ctx.lineTo(pointerState.hoverWorldX + 18, pointerState.hoverWorldY);
+    ctx.moveTo(pointerState.hoverWorldX, pointerState.hoverWorldY - 18);
+    ctx.lineTo(pointerState.hoverWorldX, pointerState.hoverWorldY + 18);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -1626,16 +2283,59 @@ function renderScene(
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
-    } else {
-      ctx.fillStyle = '#F9F7F2';
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.8;
+    } else if (p.kind === 'bomb') {
+      const bombAngle = Math.atan2(p.vy, p.vx);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(bombAngle);
+
+      const flameGrad = ctx.createLinearGradient(-22, 0, -4, 0);
+      flameGrad.addColorStop(0, 'rgba(249, 115, 22, 0)');
+      flameGrad.addColorStop(1, 'rgba(251, 146, 60, 0.92)');
+      ctx.fillStyle = flameGrad;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.moveTo(-22, 0);
+      ctx.lineTo(-5, -4);
+      ctx.lineTo(-5, 4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Heavy iron mortar / anti-tank warhead
+      ctx.fillStyle = '#1F2937';
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(2, 0, 8, 5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      ctx.fillStyle = '#EF4444';
+      ctx.beginPath();
+      ctx.arc(6, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const bulletSprite = atlas.rifle_bullet;
+      if (bulletSprite) {
+        const bulletAngle = Math.atan2(p.vy, p.vx);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(bulletAngle);
+        const len = 17;
+        const thick = len * (bulletSprite.height / Math.max(1, bulletSprite.width));
+        ctx.drawImage(bulletSprite.canvas, -len * 0.5, -thick * 0.5, len, thick);
+      } else {
+        ctx.fillStyle = '#F9F7F2';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     ctx.restore();
+  }
+
+  for (const m of state.missiles ?? []) {
+    renderActiveMissile(ctx, m, atlas, now);
   }
 
   for (let i = 0; i < explosions.length; i++) {
@@ -1735,6 +2435,21 @@ function renderMinimap(
   ctx.lineWidth = 2;
   ctx.strokeRect(mm.x, mm.y, mm.w, mm.h);
 
+  // Roads on minimap
+  if (state.roads && state.roads.length > 0) {
+    ctx.strokeStyle = 'rgba(55, 65, 81, 0.55)';
+    ctx.lineWidth = 1.6;
+    for (const rd of state.roads) {
+      if (rd.points.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(mm.x + rd.points[0].x * sx, mm.y + rd.points[0].y * sy);
+      for (let i = 1; i < rd.points.length; i++) {
+        ctx.lineTo(mm.x + rd.points[i].x * sx, mm.y + rd.points[i].y * sy);
+      }
+      ctx.stroke();
+    }
+  }
+
   // Rivers on minimap
   ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
   ctx.lineWidth = 2;
@@ -1812,12 +2527,14 @@ function renderBuilding(
   ctx.save();
   ctx.translate(b.x, b.y);
 
+  const isFortLine = b.kind === 'wall' || b.kind === 'trench';
+
   if (b.kind === 'farm' || b.kind === 'quarry') {
     ctx.fillStyle = 'rgba(36, 34, 28, 0.14)';
     ctx.beginPath();
     ctx.ellipse(0, b.height * 0.34, b.width * 0.46, b.height * 0.2, 0, 0, Math.PI * 2);
     ctx.fill();
-  } else {
+  } else if (!isFortLine) {
     ctx.strokeStyle = '#24221C';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -1829,21 +2546,33 @@ function renderBuilding(
   if (isSelected) {
     ctx.strokeStyle = factionColor;
     ctx.lineWidth = 2.2;
-    ctx.strokeRect(-b.width * 0.56, -b.height * 0.56, b.width * 1.12, b.height * 1.12);
+    if (isFortLine) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 20, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(-b.width * 0.56, -b.height * 0.56, b.width * 1.12, b.height * 1.12);
+    }
   }
 
   ctx.globalAlpha = b.buildProgress < 1 ? 0.45 + b.buildProgress * 0.55 : 1;
 
   if (b.kind === 'castle') {
-    const drawn = drawCroppedSprite(ctx, atlas, 'castle', 0, 0, b.width, b.height);
+    const castleKey: SpriteKey =
+      b.faction === 'player' || Math.round(hashUnitSeed(b.faction) * 10) % 2 === 0
+        ? 'castle'
+        : 'castle_stronghold';
+    const drawn =
+      drawCroppedSpriteContain(ctx, atlas, castleKey, 0, 0, b.width, b.height) ||
+      drawCroppedSpriteContain(ctx, atlas, 'castle', 0, 0, b.width, b.height);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
       ctx.fillRect(-b.width * 0.4, -b.height * 0.4, b.width * 0.8, b.height * 0.85);
     }
-    const wave = Math.sin(now * 0.005 + b.x) * 2.2;
-    const poleX = 16;
-    const poleTopY = -b.height * 0.88;
-    const poleBaseY = -b.height * 0.42;
+    const wave = Math.sin(now * 0.005 + b.x) * 2.0;
+    const poleX = 0;
+    const poleTopY = -b.height * 0.82;
+    const poleBaseY = -b.height * 0.44;
     ctx.strokeStyle = '#24221C';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
@@ -1853,7 +2582,7 @@ function renderBuilding(
 
     const fx = poleX + 1;
     const fy = poleTopY + 2 + wave * 0.3;
-    const fw = 32;
+    const fw = 34;
     const fh = 22;
     if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
       ctx.save();
@@ -1861,11 +2590,11 @@ function renderBuilding(
       ctx.fillRect(fx, fy, fw, fh);
       ctx.drawImage(crestImg, fx + 1, fy + 1, fw - 2, fh - 2);
       ctx.strokeStyle = factionColor;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.strokeRect(fx, fy, fw, fh);
       ctx.restore();
     } else {
-      drawCroppedSprite(ctx, atlas, 'flag', 20, -b.height * 0.64 + wave * 0.25, 48, 48);
+      drawCroppedSprite(ctx, atlas, 'flag', 18, -b.height * 0.64 + wave * 0.25, 48, 48);
     }
 
     const label = labelOverride || FACTION_META[b.faction].labelFa;
@@ -1887,26 +2616,39 @@ function renderBuilding(
       ctx.fillText(pactBadge.slice(0, 16), 0, -b.height * 0.5 - 20);
     }
   } else if (b.kind === 'house') {
-    const drawn = drawCroppedSprite(ctx, atlas, 'house', 0, 0, b.width, b.height);
+    const drawn = drawCroppedSpriteContain(ctx, atlas, 'house', 0, 0, b.width, b.height);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
       ctx.fillRect(-b.width * 0.45, -b.height * 0.45, b.width * 0.9, b.height * 0.9);
     }
   } else if (b.kind === 'apartment') {
-    const drawn = drawCroppedSprite(ctx, atlas, 'apartment_tall', 0, 0, b.width, b.height);
+    const aptKey: SpriteKey = hashUnitSeed(b.id) < 0.6 ? 'apartment_mid' : 'apartment_tall';
+    const altKey: SpriteKey = aptKey === 'apartment_mid' ? 'apartment_tall' : 'apartment_mid';
+    const drawn = drawCroppedSpriteContain(ctx, atlas, aptKey, 0, 0, b.width, b.height);
     if (!drawn) {
-      drawCroppedSprite(ctx, atlas, 'apartment_mid', 0, 0, b.width, b.height);
+      drawCroppedSpriteContain(ctx, atlas, altKey, 0, 0, b.width, b.height);
     }
   } else if (b.kind === 'barracks') {
     const drawn = drawCroppedSprite(ctx, atlas, 'barracks', 0, 0, b.width, b.height);
     if (!drawn) {
       drawCroppedSprite(ctx, atlas, 'apartment_mid', -12, -2, b.width * 0.55, b.height * 0.88);
     }
-    // Fly the chosen faction crest cleanly inside the barracks' upper-left flag rect (damnegsvg.svg)
-    const flagX = -b.width * 0.5 + b.width * 0.135;
-    const flagY = -b.height * 0.5 + 1;
-    const flagW = Math.max(26, b.width * 0.31);
-    const flagH = Math.max(18, b.height * 0.21);
+    // Fly the chosen faction crest cleanly on the Modern Military Base spire flagpole
+    const wave = Math.sin(now * 0.005 + b.x) * 1.8;
+    const poleX = b.width * 0.01;
+    const poleTopY = -b.height * 0.52;
+    const poleBaseY = -b.height * 0.31;
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(poleX, poleBaseY);
+    ctx.lineTo(poleX, poleTopY);
+    ctx.stroke();
+
+    const flagX = poleX + 1;
+    const flagY = poleTopY + 1 + wave * 0.25;
+    const flagW = 26;
+    const flagH = 17;
     if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
       ctx.save();
       ctx.fillStyle = '#FFFFFF';
@@ -1929,6 +2671,20 @@ function renderBuilding(
       ctx.font = 'bold 10px JetBrains Mono, monospace';
       ctx.textAlign = 'center';
       ctx.fillText(`#${barracksIndex}`, b.width * 0.5 - 13, -b.height * 0.5 + 13);
+      ctx.restore();
+    }
+
+    if (b.name) {
+      ctx.save();
+      ctx.fillStyle = '#F9F7F2';
+      ctx.strokeStyle = factionColor;
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-44, b.height * 0.52, 88, 15);
+      ctx.strokeRect(-44, b.height * 0.52, 88, 15);
+      ctx.fillStyle = '#24221C';
+      ctx.font = 'bold 9.5px Vazirmatn, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(b.name.slice(0, 15), 0, b.height * 0.52 + 11);
       ctx.restore();
     }
 
@@ -1971,19 +2727,381 @@ function renderBuilding(
       ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
       ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
     }
+  } else if (b.kind === 'wall' || b.kind === 'trench') {
+    // Rendered continuously as road-like fortification ribbons by renderFortificationLines()
   }
 
   if (b.hitFlash > 0) {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+    if (isFortLine) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+    }
   }
 
-  const hpRatio = Math.max(0, b.hp / b.maxHp);
-  ctx.fillStyle = 'rgba(36, 34, 28, 0.85)';
-  ctx.fillRect(-b.width * 0.42, -b.height * 0.5 - 11, b.width * 0.84, 5);
-  ctx.fillStyle = factionColor;
-  ctx.fillRect(-b.width * 0.42, -b.height * 0.5 - 11, b.width * 0.84 * hpRatio, 5);
+  if (!isFortLine || b.hp < b.maxHp || isSelected) {
+    const hpRatio = Math.max(0, b.hp / b.maxHp);
+    const barW = isFortLine ? 32 : b.width * 0.84;
+    const barY = isFortLine ? -22 : -b.height * 0.5 - 11;
+    ctx.fillStyle = 'rgba(36, 34, 28, 0.85)';
+    ctx.fillRect(-barW * 0.5, barY, barW, isFortLine ? 4 : 5);
+    ctx.fillStyle = factionColor;
+    ctx.fillRect(-barW * 0.5, barY, barW * hpRatio, isFortLine ? 4 : 5);
+  }
 
+  ctx.restore();
+}
+
+function renderFortificationLines(
+  ctx: CanvasRenderingContext2D,
+  state: RtsMatchState,
+  visLeft: number,
+  visRight: number,
+  visTop: number,
+  visBottom: number
+): void {
+  const activeForts = state.buildings.filter(
+    (b) => (b.kind === 'trench' || b.kind === 'wall') && b.hp > 0
+  );
+  if (activeForts.length === 0) return;
+
+  const byId = new Map<string, Building>();
+  const hasChild = new Set<string>();
+  for (const b of activeForts) {
+    byId.set(b.id, b);
+  }
+  for (const b of activeForts) {
+    if (b.prevSegmentId && byId.has(b.prevSegmentId)) {
+      hasChild.add(b.prevSegmentId);
+    }
+  }
+
+  interface FortSpan {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    ang: number;
+    len: number;
+    alpha: number;
+    kind: 'trench' | 'wall';
+  }
+
+  const trenchSpans: FortSpan[] = [];
+  const wallSpans: FortSpan[] = [];
+
+  for (const b of activeForts) {
+    const prev =
+      b.prevSegmentId && byId.get(b.prevSegmentId)?.kind === b.kind && byId.get(b.prevSegmentId)?.faction === b.faction
+        ? byId.get(b.prevSegmentId)!
+        : null;
+
+    let x1: number;
+    let y1: number;
+    let x2: number;
+    let y2: number;
+    let ang: number;
+
+    if (prev) {
+      x1 = prev.x;
+      y1 = prev.y;
+      x2 = b.x;
+      y2 = b.y;
+      ang = Math.atan2(y2 - y1, x2 - x1);
+    } else if (!hasChild.has(b.id)) {
+      ang = b.angle ?? 0;
+      const halfSpan = b.kind === 'wall' ? 16 : 18;
+      x1 = b.x - Math.cos(ang) * halfSpan;
+      y1 = b.y - Math.sin(ang) * halfSpan;
+      x2 = b.x + Math.cos(ang) * halfSpan;
+      y2 = b.y + Math.sin(ang) * halfSpan;
+    } else {
+      // Root segment whose outgoing child already bridges cleanly from this point
+      continue;
+    }
+
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+    if (maxX < visLeft - 140 || minX > visRight + 140 || maxY < visTop - 140 || minY > visBottom + 140) {
+      continue;
+    }
+
+    const span: FortSpan = {
+      x1,
+      y1,
+      x2,
+      y2,
+      ang,
+      len: Math.hypot(x2 - x1, y2 - y1),
+      alpha: b.buildProgress < 1 ? 0.5 + b.buildProgress * 0.5 : 1,
+      kind: b.kind,
+    };
+    if (b.kind === 'trench') {
+      trenchSpans.push(span);
+    } else {
+      wallSpans.push(span);
+    }
+  }
+
+  // 1) Continuous road-like Trenches (سنگر خطی جبهه)
+  if (trenchSpans.length > 0) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Outer dark ink border
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 31;
+    for (const sp of trenchSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1);
+      ctx.lineTo(sp.x2, sp.y2);
+      ctx.stroke();
+    }
+
+    // Earthen berm rim
+    ctx.strokeStyle = '#6B5338';
+    ctx.lineWidth = 27;
+    for (const sp of trenchSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1);
+      ctx.lineTo(sp.x2, sp.y2);
+      ctx.stroke();
+    }
+
+    // Recessed trench channel
+    ctx.strokeStyle = '#3E2F1E';
+    ctx.lineWidth = 16;
+    for (const sp of trenchSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1);
+      ctx.lineTo(sp.x2, sp.y2);
+      ctx.stroke();
+    }
+
+    // Wooden duckboard planks perpendicular to trench axis
+    ctx.strokeStyle = '#785838';
+    ctx.lineWidth = 2.4;
+    for (const sp of trenchSpans) {
+      ctx.globalAlpha = sp.alpha;
+      const nx = -Math.sin(sp.ang);
+      const ny = Math.cos(sp.ang);
+      const steps = Math.max(2, Math.floor(sp.len / 10));
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const tFrac = i / steps;
+        const px = sp.x1 + (sp.x2 - sp.x1) * tFrac;
+        const py = sp.y1 + (sp.y2 - sp.y1) * tFrac;
+        ctx.moveTo(px - nx * 6, py - ny * 6);
+        ctx.lineTo(px + nx * 6, py + ny * 6);
+      }
+      ctx.stroke();
+    }
+
+    // Continuous burlap sandbag parapet along front edge
+    for (const sp of trenchSpans) {
+      ctx.globalAlpha = sp.alpha;
+      const nx = -Math.sin(sp.ang);
+      const ny = Math.cos(sp.ang);
+      const bagCount = Math.max(2, Math.round(sp.len / 13));
+      for (let i = 0; i <= bagCount; i++) {
+        const tFrac = i / bagCount;
+        const bx = sp.x1 + (sp.x2 - sp.x1) * tFrac - nx * 10;
+        const by = sp.y1 + (sp.y2 - sp.y1) * tFrac - ny * 10;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(sp.ang);
+        ctx.fillStyle = i % 2 === 0 ? '#C2A673' : '#A88B59';
+        ctx.strokeStyle = '#24221C';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 7.2, 4.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // 2) Continuous road-like 3D Brown Walls (دیوار سه‌بعدی قهوه‌ای پیوسته)
+  if (wallSpans.length > 0) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Ground drop shadow
+    ctx.strokeStyle = 'rgba(36, 34, 28, 0.28)';
+    ctx.lineWidth = 24;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1 + 3, sp.y1 + 7);
+      ctx.lineTo(sp.x2 + 3, sp.y2 + 7);
+      ctx.stroke();
+    }
+
+    // 3D vertical lower brown masonry skirt outline
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 23;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1 + 5);
+      ctx.lineTo(sp.x2, sp.y2 + 5);
+      ctx.stroke();
+    }
+
+    // 3D vertical lower brown masonry fill
+    ctx.strokeStyle = '#5C3A21';
+    ctx.lineWidth = 19;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1 + 5);
+      ctx.lineTo(sp.x2, sp.y2 + 5);
+      ctx.stroke();
+    }
+
+    // 3D elevated top brown cap outline
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 21;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1 - 3);
+      ctx.lineTo(sp.x2, sp.y2 - 3);
+      ctx.stroke();
+    }
+
+    // 3D elevated warm brown rampart cap
+    ctx.strokeStyle = '#8B5A2B';
+    ctx.lineWidth = 17;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1 - 3);
+      ctx.lineTo(sp.x2, sp.y2 - 3);
+      ctx.stroke();
+    }
+
+    // Top specular ridge
+    ctx.strokeStyle = '#A47148';
+    ctx.lineWidth = 6;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      ctx.beginPath();
+      ctx.moveTo(sp.x1, sp.y1 - 4);
+      ctx.lineTo(sp.x2, sp.y2 - 4);
+      ctx.stroke();
+    }
+
+    // Perpendicular masonry/timber joints along the brown rampart
+    ctx.strokeStyle = 'rgba(36, 34, 28, 0.36)';
+    ctx.lineWidth = 1.3;
+    for (const sp of wallSpans) {
+      ctx.globalAlpha = sp.alpha;
+      const nx = -Math.sin(sp.ang);
+      const ny = Math.cos(sp.ang);
+      const joints = Math.max(2, Math.floor(sp.len / 14));
+      ctx.beginPath();
+      for (let i = 1; i < joints; i++) {
+        const tFrac = i / joints;
+        const px = sp.x1 + (sp.x2 - sp.x1) * tFrac;
+        const py = sp.y1 + (sp.y2 - sp.y1) * tFrac - 3;
+        ctx.moveTo(px - nx * 7.5, py - ny * 7.5);
+        ctx.lineTo(px + nx * 7.5, py + ny * 7.5);
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+function renderActiveMissile(
+  ctx: CanvasRenderingContext2D,
+  m: ActiveMissile,
+  atlas: SpriteAtlas,
+  now: number
+): void {
+  const color = getFactionColor(m.faction);
+  // Target warning crosshair ring
+  ctx.save();
+  ctx.translate(m.targetX, m.targetY);
+  const pulse = 0.65 + Math.sin(now * 0.015) * 0.25;
+  ctx.globalAlpha = pulse;
+  ctx.strokeStyle = '#B91C1C';
+  ctx.lineWidth = 2.2;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.arc(0, 0, m.blastRadius * 0.5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(0, 0, 12, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Flight trajectory faint arc line + missile sprite
+  ctx.save();
+  ctx.strokeStyle = 'rgba(234, 88, 12, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 8]);
+  ctx.beginPath();
+  ctx.moveTo(m.startX, m.startY);
+  ctx.lineTo(m.x, m.y);
+  ctx.stroke();
+  ctx.restore();
+
+  const angle = Math.atan2(m.vy, m.vx);
+  const arcLift = Math.sin(Math.min(1, m.progress) * Math.PI) * 58;
+  const sprite = atlas[m.kind];
+  const drawH = m.kind === 'missile_3' ? 56 : m.kind === 'missile_2' ? 48 : 42;
+
+  // Ground shadow
+  ctx.save();
+  ctx.fillStyle = 'rgba(36, 34, 28, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(m.x, m.y + 12, 14, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(m.x, m.y - arcLift);
+  ctx.rotate(angle + Math.PI * 0.5);
+
+  // Thruster exhaust flame below rocket tail
+  const flameH = 16 + Math.sin(now * 0.04) * 5;
+  ctx.fillStyle = '#FB923C';
+  ctx.beginPath();
+  ctx.moveTo(-6, drawH * 0.44);
+  ctx.lineTo(0, drawH * 0.44 + flameH);
+  ctx.lineTo(6, drawH * 0.44);
+  ctx.closePath();
+  ctx.fill();
+
+  if (sprite) {
+    const drawW = drawH * (sprite.width / Math.max(1, sprite.height));
+    ctx.drawImage(sprite.canvas, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  } else {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, -drawH * 0.5);
+    ctx.lineTo(-10, drawH * 0.4);
+    ctx.lineTo(10, drawH * 0.4);
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -2225,7 +3343,7 @@ function renderUnit(
     const recoilShift = -u.recoil * 4;
     ctx.rotate(u.angle + Math.PI * 0.5);
     ctx.translate(0, -recoilShift);
-    const spriteSize = 38;
+    const spriteSize = u.kind === 'bomber' ? 42 : 38;
     const drawn = drawCroppedSprite(ctx, atlas, u.kind, 0, 0, spriteSize, spriteSize * 1.15);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
