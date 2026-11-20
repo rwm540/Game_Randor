@@ -1,6 +1,7 @@
 import {
   ActiveMissile,
   AiDoctrine,
+  AutoTradeRule,
   Building,
   BuildingKind,
   CrestId,
@@ -73,6 +74,7 @@ export interface MultiplayerSnapshotPayload {
   factionDollars: Record<Faction, number>;
   factionPopCap: Record<Faction, number>;
   factionRationEfficiency: Record<Faction, number>;
+  factionAutoTradeRules?: Record<Faction, AutoTradeRule[]>;
   pacts: DiplomaticPact[];
   stats: MatchStats;
   lastEventMessage: string;
@@ -119,6 +121,7 @@ export type ClientWsMessage =
   | { type: 'cmd:diplomacy_sign'; targetFaction: Faction; kind: PactKind; durationMinutes?: number }
   | { type: 'cmd:diplomacy_break'; targetFaction: Faction }
   | { type: 'cmd:system_trade'; resource: ResourceNodeKind; side: 'buy' | 'sell'; quantity: number }
+  | { type: 'cmd:set_auto_trade'; rules: AutoTradeRule[] }
   | { type: 'cmd:demolish'; buildingId: string }
   | { type: 'cmd:missile'; kind: MissileKind; x: number; y: number }
   | { type: 'cmd:place_missile'; kind: MissileKind; x: number; y: number }
@@ -182,6 +185,7 @@ export function applyServerSnapshotToState(
     factionDollars: snap.factionDollars,
     factionPopCap: snap.factionPopCap,
     factionRationEfficiency: snap.factionRationEfficiency,
+    factionAutoTradeRules: snap.factionAutoTradeRules ?? prev.factionAutoTradeRules,
     pacts: snap.pacts,
     stats: snap.stats,
     lastEventMessage: snap.lastEventMessage,
@@ -218,6 +222,7 @@ export function buildMatchStateFromInit(
     factionDollars: snap.factionDollars,
     factionPopCap: snap.factionPopCap,
     factionRationEfficiency: snap.factionRationEfficiency,
+    factionAutoTradeRules: snap.factionAutoTradeRules,
     aiDoctrines: init.aiDoctrines,
     pacts: snap.pacts,
     diplomacyTerms: init.diplomacyTerms,

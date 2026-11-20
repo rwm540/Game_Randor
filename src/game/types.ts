@@ -122,6 +122,17 @@ export interface ResourceNode {
   maxAmount: number;
 }
 
+export interface AutoTradeRule {
+  id: string;
+  resource: ResourceNodeKind;
+  side: 'sell' | 'buy';
+  threshold: number;
+  quantity: number;
+  enabled: boolean;
+  lastTriggeredAt?: number;
+  executionsCount?: number;
+}
+
 export type BuildingKind =
   | 'castle'
   | 'house'
@@ -189,6 +200,7 @@ export type UnitKind =
   | 'rifle_scout'    // O_player_5
   | 'rifle_elite'    // OO_Player_6
   | 'bomber'         // bombcharcter (توپ‌انداز / بمب‌افکن)
+  | 'flag_bearer'    // پرچمدار قلمرو
   | 'tank';          // tank
 
 export type UnitRole = 'skirmisher' | 'flanker' | 'spearhead' | 'defender';
@@ -398,6 +410,7 @@ export interface RtsMatchState {
   factionDollars: Record<Faction, number>;
   factionPopCap: Record<Faction, number>;
   factionRationEfficiency: Record<Faction, number>;
+  factionAutoTradeRules?: Record<Faction, AutoTradeRule[]>;
   aiDoctrines: Record<EnemyFaction, AiDoctrine>;
   pacts: DiplomaticPact[];
   diplomacyTerms: Record<EnemyFaction, DiplomacyOfferTerms>;

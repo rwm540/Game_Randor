@@ -11,7 +11,9 @@ import {
   canExpandFrontierBarracksAt,
   canSignDiplomacy,
   clearUnitSelection,
+  computeFactionTerritoryArea,
   computeFactionWorkforceStats,
+  computeFlagBearerRadius,
   createInitialMatchState,
   createUnit,
   demolishBuilding,
@@ -22,18 +24,23 @@ import {
   getFactionLayout,
   getHubOrganicRadius,
   getLivingCastlesCount,
+  isPointInAnyEnemyTerritory,
   isPointInFactionTerritory,
   isValidBuildLocation,
   issueMoveArcCommand,
   launchMissile,
   placeBuilding,
   placeMissilePad,
+  processAutoTradeContracts,
   queueUnitTraining,
+  removeAutoTradeRule,
   selectUnitsInWorldRect,
   signDiplomacyPact,
   stepSimulation,
+  toggleAutoTradeRule,
   tradeWithSystemMarket,
   transferUnitsToAlliedBase,
+  upsertAutoTradeRule,
 } from './rtsEngine';
 import { MISSILE_BLUEPRINTS, UNIT_BLUEPRINTS } from './economy';
 
@@ -1511,6 +1518,200 @@ test('population gates farm/quarry workers and scales economy when understaffed'
   const okQuarry = placeBuilding(state, 'quarry', 'player', qSpot.x, qSpot.y);
   assert.equal(okQuarry.ok, true, okQuarry.reason);
 });
+
+test('auto-trade contracts execute sell when stock reaches threshold (e.g. 1000 -> sell 800), buy on low stock, and respect toggle/remove', () => {
+  const state = createInitialMatchState('playing', 'demo', 'AutoTrader', 3, { mapSeed: 90505 });
+  state.factionResources.player = { water: 500, wheat: 950, wood: 500, stone: 500 };
+  state.factionDollars.player = 0;
+
+  // Player registers: when wheat >= 1000, automatically sell 800
+  const addedSell = upsertAutoTradeRule(state, 'player', {
+    resource: 'wheat',
+    side: 'sell',
+    threshold: 1000,
+    quantity: 800,
+  });
+  assert.equal(addedSell.ok, true);
+  assert.ok(addedSell.rule);
+  const sellRuleId = addedSell.rule!.id;
+
+  // Below threshold (950 < 1000): should not fire yet
+  processAutoTradeContracts(state);
+  assert.equal(state.factionResources.player.wheat, 950);
+  assert.equal(state.factionDollars.player, 0);
+
+  // Reach threshold (1000 >= 1000): auto-sells 800 wheat -> leaves 200 and earns dollars
+  state.factionResources.player.wheat = 1000;
+  stepSimulation(state, 0.05);
+  assert.ok(
+    state.factionResources.player.wheat < 300,
+    `Expected ~200 wheat after selling 800, got ${state.factionResources.player.wheat}`
+  );
+  assert.ok(state.factionDollars.player > 0, 'Expected dollars credited from auto-sell contract');
+  assert.equal(addedSell.rule!.executionsCount, 1);
+
+  // Pause toggle blocks further execution even when threshold is exceeded again
+  assert.equal(toggleAutoTradeRule(state, 'player', sellRuleId), true);
+  state.stats.elapsedSeconds += 5;
+  state.factionResources.player.wheat = 1200;
+  const dollarsAfterPause = state.factionDollars.player;
+  processAutoTradeContracts(state);
+  assert.equal(state.factionResources.player.wheat, 1200);
+  assert.equal(state.factionDollars.player, dollarsAfterPause);
+
+  // Auto-buy rule: when wood <= 100, buy 150 wood
+  const addedBuy = upsertAutoTradeRule(state, 'player', {
+    resource: 'wood',
+    side: 'buy',
+    threshold: 100,
+    quantity: 150,
+  });
+  assert.equal(addedBuy.ok, true);
+  state.factionDollars.player = 50000;
+  state.factionResources.player.wood = 80;
+  processAutoTradeContracts(state);
+  assert.equal(state.factionResources.player.wood, 230);
+  assert.ok(state.factionDollars.player < 50000);
+  assert.equal(addedBuy.rule!.executionsCount, 1);
+
+  // Delete rule cleans up list
+  assert.equal(removeAutoTradeRule(state, 'player', sellRuleId), true);
+  assert.equal(
+    (state.factionAutoTradeRules?.player ?? []).some((r) => r.id === sellRuleId),
+    false
+  );
+});
+
+test('enemy AI factions have active auto-trade contracts and execute surplus sales & shortage buys automatically', () => {
+  const state = createInitialMatchState('playing', 'demo', 'AiAutoTrade', 3, { mapSeed: 90606 });
+  const e1Rules = state.factionAutoTradeRules?.enemy_1 ?? [];
+  assert.ok(e1Rules.length >= 4, 'Enemy AI should spawn with automated market contracts');
+  assert.ok(e1Rules.some((r) => r.side === 'sell' && r.enabled));
+  assert.ok(e1Rules.some((r) => r.side === 'buy' && r.enabled));
+
+  // Push enemy_1 wheat well above its sell threshold & wood below its buy threshold
+  state.factionResources.enemy_1 = { water: 200, wheat: 1200, wood: 20, stone: 200 };
+  state.factionDollars.enemy_1 = 5000;
+
+  stepSimulation(state, 0.05);
+
+  const wheatSellRule = e1Rules.find((r) => r.resource === 'wheat' && r.side === 'sell')!;
+  const woodBuyRule = e1Rules.find((r) => r.resource === 'wood' && r.side === 'buy')!;
+  assert.ok((wheatSellRule.executionsCount ?? 0) >= 1, 'Enemy AI auto-sell rule should execute');
+  assert.ok((woodBuyRule.executionsCount ?? 0) >= 1, 'Enemy AI auto-buy rule should execute');
+  assert.ok(state.factionResources.enemy_1.wheat < 1200);
+  assert.ok(state.factionResources.enemy_1.wood > 20);
+});
+
+test('trenches can be placed anywhere on the map (neutral ground and enemy fronts) while respecting node/building collisions', () => {
+  const state = createInitialMatchState('playing', 'demo', 'TrenchAnywhere', 3, { mapSeed: 90701 });
+  state.factionDollars.player = 500_000;
+
+  // Find a neutral point far outside own territory & not on any enemy territory, clear of nodes/buildings
+  let neutralSpot: { x: number; y: number } | null = null;
+  for (let y = 200; y < state.worldHeight - 200 && !neutralSpot; y += 90) {
+    for (let x = 200; x < state.worldWidth - 200 && !neutralSpot; x += 90) {
+      if (
+        !isPointInFactionTerritory(state, 'player', x, y) &&
+        !isPointInAnyEnemyTerritory(state, 'player', x, y) &&
+        state.resourceNodes.every((n) => Math.hypot(n.x - x, n.y - y) > n.radius + 45) &&
+        state.buildings.every((b) => Math.hypot(b.x - x, b.y - y) > 120)
+      ) {
+        neutralSpot = { x, y };
+      }
+    }
+  }
+  assert.ok(neutralSpot, 'Expected neutral spot outside own territory');
+  assert.equal(isValidBuildLocation(state, 'house', 'player', neutralSpot!.x, neutralSpot!.y), false);
+  assert.equal(isValidBuildLocation(state, 'trench', 'player', neutralSpot!.x, neutralSpot!.y), true);
+
+  const neutralTrench = placeBuilding(state, 'trench', 'player', neutralSpot!.x, neutralSpot!.y, true);
+  assert.equal(neutralTrench.ok, true, `Neutral trench failed: ${neutralTrench.reason}`);
+
+  // Also test placing a trench inside enemy outer territory (away from enemy buildings/nodes)
+  const eLayout = getFactionLayout(state, 'enemy_1');
+  let enemyFrontSpot: { x: number; y: number } | null = null;
+  for (let angle = 0; angle < Math.PI * 2 && !enemyFrontSpot; angle += 0.35) {
+    const cx = eLayout.castleX + Math.cos(angle) * 420;
+    const cy = eLayout.castleY + Math.sin(angle) * 420;
+    if (
+      cx >= 80 &&
+      cx <= state.worldWidth - 80 &&
+      cy >= 80 &&
+      cy <= state.worldHeight - 80 &&
+      isPointInAnyEnemyTerritory(state, 'player', cx, cy) &&
+      state.resourceNodes.every((n) => Math.hypot(n.x - cx, n.y - cy) > n.radius + 45) &&
+      state.buildings.every((b) => Math.hypot(b.x - cx, b.y - cy) > 110)
+    ) {
+      enemyFrontSpot = { x: cx, y: cy };
+    }
+  }
+  assert.ok(enemyFrontSpot, 'Expected valid spot inside enemy outer territory');
+  assert.equal(isValidBuildLocation(state, 'wall', 'player', enemyFrontSpot!.x, enemyFrontSpot!.y), false);
+  assert.equal(isValidBuildLocation(state, 'trench', 'player', enemyFrontSpot!.x, enemyFrontSpot!.y), true);
+  const frontTrench = placeBuilding(state, 'trench', 'player', enemyFrontSpot!.x, enemyFrontSpot!.y, true);
+  assert.equal(frontTrench.ok, true, `Enemy-front trench failed: ${frontTrench.reason}`);
+
+  // Still respects map margin & overlap with existing trench <24px
+  assert.equal(isValidBuildLocation(state, 'trench', 'player', 20, 20), false);
+  assert.equal(isValidBuildLocation(state, 'trench', 'player', neutralSpot!.x + 8, neutralSpot!.y + 8), false);
+});
+
+test('flag_bearer dynamically increases territory area when moving forward and shrinks it when retreating or killed', () => {
+  const state = createInitialMatchState('playing', 'demo', 'FlagBearerTerr', 3, { mapSeed: 90702 });
+  state.units = [];
+  const pLayout = getFactionLayout(state, 'player');
+  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+
+  const baseArea = computeFactionTerritoryArea(state, 'player', 96);
+
+  // Spawn Flag-Bearer near home castle
+  const fb = createUnit(state, 'flag_bearer', 'player', pCastle.x + pLayout.dirX * 120, pCastle.y + pLayout.dirY * 120);
+  state.units.push(fb);
+  const radiusAtHome = computeFlagBearerRadius(state, fb);
+
+  // Move Flag-Bearer forward past the home castle border (aiming toward map center, away from enemies)
+  const towardCenterAngle = Math.atan2(state.worldHeight * 0.5 - pCastle.y, state.worldWidth * 0.5 - pCastle.x);
+  fb.x = Math.max(200, Math.min(state.worldWidth - 200, pCastle.x + Math.cos(towardCenterAngle) * 780));
+  fb.y = Math.max(200, Math.min(state.worldHeight - 200, pCastle.y + Math.sin(towardCenterAngle) * 780));
+
+  const radiusForward = computeFlagBearerRadius(state, fb);
+  assert.ok(radiusForward > radiusAtHome, 'Flag-Bearer radius must grow when advancing forward');
+  assert.equal(isPointInFactionTerritory(state, 'player', fb.x, fb.y), true, 'Flag-Bearer forward position becomes own territory');
+
+  const forwardArea = computeFactionTerritoryArea(state, 'player', 96);
+  assert.ok(forwardArea > baseArea, `Expected forward territory (${forwardArea}) > baseline (${baseArea})`);
+
+  // Advance even deeper forward -> territory expands even more
+  fb.x = Math.max(200, Math.min(state.worldWidth - 200, pCastle.x + Math.cos(towardCenterAngle) * 1150));
+  fb.y = Math.max(200, Math.min(state.worldHeight - 200, pCastle.y + Math.sin(towardCenterAngle) * 1150));
+  const deepForwardArea = computeFactionTerritoryArea(state, 'player', 96);
+  assert.ok(
+    deepForwardArea > forwardArea,
+    `Expected deeper forward area (${deepForwardArea}) > mid-forward area (${forwardArea})`
+  );
+
+  // Retreat Flag-Bearer backward toward home castle -> radius and territory area shrink back down
+  fb.x = pCastle.x + Math.cos(towardCenterAngle) * 280;
+  fb.y = pCastle.y + Math.sin(towardCenterAngle) * 280;
+  const radiusRetreated = computeFlagBearerRadius(state, fb);
+  const retreatedArea = computeFactionTerritoryArea(state, 'player', 96);
+  assert.ok(radiusRetreated < radiusForward, 'Flag-Bearer radius must shrink when retreating backward');
+  assert.ok(
+    retreatedArea < deepForwardArea,
+    `Expected retreated territory (${retreatedArea}) < forward territory (${deepForwardArea})`
+  );
+
+  // Kill Flag-Bearer while far forward -> territory reverts immediately to baseline
+  fb.x = Math.max(200, Math.min(state.worldWidth - 200, pCastle.x + Math.cos(towardCenterAngle) * 950));
+  fb.y = Math.max(200, Math.min(state.worldHeight - 200, pCastle.y + Math.sin(towardCenterAngle) * 950));
+  fb.isDead = true;
+  fb.hp = 0;
+  const deadArea = computeFactionTerritoryArea(state, 'player', 96);
+  assert.equal(deadArea, baseArea, 'Killed Flag-Bearer must stop projecting territory immediately');
+});
+
+
 
 
 

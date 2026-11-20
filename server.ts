@@ -29,6 +29,7 @@ import {
   placeBuilding,
   placeMissilePad,
   queueUnitTraining,
+  setFactionAutoTradeRules,
   signDiplomacyPact,
   stepSimulation,
   tradeWithSystemMarket,
@@ -375,6 +376,7 @@ function buildSnapshotPayload(room: ServerRoom): MultiplayerSnapshotPayload | nu
     factionDollars: s.factionDollars,
     factionPopCap: s.factionPopCap,
     factionRationEfficiency: s.factionRationEfficiency,
+    factionAutoTradeRules: s.factionAutoTradeRules,
     pacts: s.pacts,
     stats: s.stats,
     lastEventMessage: s.lastEventMessage,
@@ -1472,6 +1474,12 @@ async function startServer() {
         if (!res.ok && res.reason) {
           sendWs(ws, { type: 'error', message: res.reason });
         }
+      } else if (msg.type === 'cmd:set_auto_trade') {
+        setFactionAutoTradeRules(
+          room.state,
+          slot.faction,
+          Array.isArray(msg.rules) ? msg.rules : []
+        );
       } else if (msg.type === 'cmd:demolish') {
         const res = demolishBuilding(room.state, msg.buildingId, slot.faction);
         if (!res.ok && res.reason) {

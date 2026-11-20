@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
 import {
   ArrowLeftRight,
+  Bot,
   Handshake,
+  Pause,
+  Play,
+  Repeat,
   ShieldAlert,
   ShieldCheck,
   Store,
   Swords,
+  Trash2,
   X,
 } from 'lucide-react';
 import { getCrestOption } from '../game/crests';
@@ -37,6 +42,15 @@ interface DiplomacyMarketModalProps {
   onSignPact: (targetFaction: Faction, kind: PactKind, durationMinutes: number) => void;
   onBreakPact: (targetFaction: Faction) => void;
   onSystemTrade: (resource: ResourceNodeKind, side: 'buy' | 'sell', quantity: number) => void;
+  onUpsertAutoTradeRule: (input: {
+    id?: string;
+    resource: ResourceNodeKind;
+    side: 'sell' | 'buy';
+    threshold: number;
+    quantity: number;
+  }) => { ok: boolean; reason?: string };
+  onToggleAutoTradeRule: (ruleId: string) => void;
+  onRemoveAutoTradeRule: (ruleId: string) => void;
   onCreateP2PListing: (
     resource: ResourceNodeKind,
     quantity: number,
@@ -50,6 +64,178 @@ interface DiplomacyMarketModalProps {
 
 const RESOURCE_LIST: ResourceNodeKind[] = ['water', 'wheat', 'wood', 'stone'];
 
+interface AutoTradeCopy {
+  sectionTitle: string;
+  hint: string;
+  aiActiveLabel: (count: number) => string;
+  sideSell: string;
+  sideBuy: string;
+  sellShort: string;
+  buyShort: string;
+  resourceLabel: string;
+  modeLabel: string;
+  thresholdLabelSell: string;
+  thresholdLabelBuy: string;
+  qtyLabel: string;
+  addBtn: string;
+  emptyText: string;
+  activeLabel: string;
+  pausedLabel: string;
+  stockLabel: string;
+  qtyShort: string;
+  addedOk: string;
+}
+
+const AUTO_TRADE_COPY: Record<LanguageCode, AutoTradeCopy> = {
+  fa: {
+    sectionTitle: 'قرارداد خرید و فروش اتوماتیک منابع',
+    hint: 'مثال: وقتی گندم به ۱۰۰۰ رسید، ۸۰۰ واحد به‌صورت خودکار فروخته شود.',
+    aiActiveLabel: (n) => `${n} قرارداد فعال دشمنان`,
+    sideSell: 'فروش (≥)',
+    sideBuy: 'خرید (≤)',
+    sellShort: 'فروش خودکار',
+    buyShort: 'خرید خودکار',
+    resourceLabel: 'منبع',
+    modeLabel: 'نوع دستور',
+    thresholdLabelSell: 'حد آستانه (≥)',
+    thresholdLabelBuy: 'حد آستانه (≤)',
+    qtyLabel: 'مقدار معامله',
+    addBtn: 'ثبت قرارداد',
+    emptyText: 'هنوز قرارداد اتوماتیکی ثبت نشده است.',
+    activeLabel: 'فعال',
+    pausedLabel: 'متوقف',
+    stockLabel: 'موجودی',
+    qtyShort: 'مقدار',
+    addedOk: 'قرارداد اتوماتیک ثبت و فعال شد.',
+  },
+  en: {
+    sectionTitle: 'Automated Trade Contracts',
+    hint: 'Example: When Wheat reaches 1000, automatically sell 800 units.',
+    aiActiveLabel: (n) => `${n} AI contracts active`,
+    sideSell: 'Sell (≥)',
+    sideBuy: 'Buy (≤)',
+    sellShort: 'Auto-Sell',
+    buyShort: 'Auto-Buy',
+    resourceLabel: 'Resource',
+    modeLabel: 'Order Type',
+    thresholdLabelSell: 'Trigger At (≥)',
+    thresholdLabelBuy: 'Trigger At (≤)',
+    qtyLabel: 'Trade Qty',
+    addBtn: 'Add Contract',
+    emptyText: 'No automated contracts configured yet.',
+    activeLabel: 'Active',
+    pausedLabel: 'Paused',
+    stockLabel: 'Stock',
+    qtyShort: 'Qty',
+    addedOk: 'Auto-trade contract activated.',
+  },
+  ru: {
+    sectionTitle: 'Авто-контракты рынка',
+    hint: 'Пример: когда пшеницы ≥ 1000, автоматически продать 800.',
+    aiActiveLabel: (n) => `${n} активных ИИ-контрактов`,
+    sideSell: 'Продать ≥',
+    sideBuy: 'Купить ≤',
+    sellShort: 'Авто-продажа',
+    buyShort: 'Авто-покупка',
+    resourceLabel: 'Ресурс',
+    modeLabel: 'Тип',
+    thresholdLabelSell: 'Порог (≥)',
+    thresholdLabelBuy: 'Порог (≤)',
+    qtyLabel: 'Кол-во',
+    addBtn: 'Добавить',
+    emptyText: 'Авто-контракты еще не добавлены.',
+    activeLabel: 'Активен',
+    pausedLabel: 'Пауза',
+    stockLabel: 'Запас',
+    qtyShort: 'Кол-во',
+    addedOk: 'Авто-контракт активирован.',
+  },
+  uk: {
+    sectionTitle: 'Авто-контракти ринку',
+    hint: 'Приклад: коли пшениці ≥ 1000, автоматично продати 800.',
+    aiActiveLabel: (n) => `${n} активних ШІ-контрактів`,
+    sideSell: 'Продати ≥',
+    sideBuy: 'Купити ≤',
+    sellShort: 'Авто-продаж',
+    buyShort: 'Авто-купівля',
+    resourceLabel: 'Ресурс',
+    modeLabel: 'Тип',
+    thresholdLabelSell: 'Поріг (≥)',
+    thresholdLabelBuy: 'Поріг (≤)',
+    qtyLabel: 'Кількість',
+    addBtn: 'Додати',
+    emptyText: 'Авто-контракти ще не налаштовано.',
+    activeLabel: 'Активний',
+    pausedLabel: 'Пауза',
+    stockLabel: 'Запас',
+    qtyShort: 'К-сть',
+    addedOk: 'Авто-контракт активовано.',
+  },
+  zh: {
+    sectionTitle: '自动资源交易合约',
+    hint: '示例：当小麦达到 1000 时，自动卖出 800 单位。',
+    aiActiveLabel: (n) => `${n} 项敌军自动合约`,
+    sideSell: '卖出 (≥)',
+    sideBuy: '买入 (≤)',
+    sellShort: '自动卖出',
+    buyShort: '自动买入',
+    resourceLabel: '资源',
+    modeLabel: '指令类型',
+    thresholdLabelSell: '触发上限 (≥)',
+    thresholdLabelBuy: '触发下限 (≤)',
+    qtyLabel: '交易数量',
+    addBtn: '添加合约',
+    emptyText: '尚未设置自动交易合约。',
+    activeLabel: '运行中',
+    pausedLabel: '已暂停',
+    stockLabel: '库存',
+    qtyShort: '数量',
+    addedOk: '自动交易合约已启用。',
+  },
+  ja: {
+    sectionTitle: '自動資源取引コントラクト',
+    hint: '例：小麦が1000に達したら、自動で800を売却します。',
+    aiActiveLabel: (n) => `敵AI契約 ${n}件稼働`,
+    sideSell: '売却 (≥)',
+    sideBuy: '購入 (≤)',
+    sellShort: '自動売却',
+    buyShort: '自動購入',
+    resourceLabel: '資源',
+    modeLabel: '種別',
+    thresholdLabelSell: '発動 (≥)',
+    thresholdLabelBuy: '発動 (≤)',
+    qtyLabel: '取引数量',
+    addBtn: '契約追加',
+    emptyText: '自動取引コントラクトはまだありません。',
+    activeLabel: '稼働中',
+    pausedLabel: '停止中',
+    stockLabel: '在庫',
+    qtyShort: '数量',
+    addedOk: '自動契約を有効化しました。',
+  },
+  de: {
+    sectionTitle: 'Automatische Handelsverträge',
+    hint: 'Beispiel: Sobald Weizen 1000 erreicht, automatisch 800 verkaufen.',
+    aiActiveLabel: (n) => `${n} KI-Verträge aktiv`,
+    sideSell: 'Verkauf ≥',
+    sideBuy: 'Kauf ≤',
+    sellShort: 'Auto-Verkauf',
+    buyShort: 'Auto-Kauf',
+    resourceLabel: 'Ressource',
+    modeLabel: 'Auftrag',
+    thresholdLabelSell: 'Schwelle (≥)',
+    thresholdLabelBuy: 'Schwelle (≤)',
+    qtyLabel: 'Menge',
+    addBtn: 'Speichern',
+    emptyText: 'Noch keine automatischen Verträge eingerichtet.',
+    activeLabel: 'Aktiv',
+    pausedLabel: 'Pausiert',
+    stockLabel: 'Bestand',
+    qtyShort: 'Menge',
+    addedOk: 'Automatischer Handelsvertrag aktiviert.',
+  },
+};
+
 export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   lang,
   initialTab,
@@ -59,6 +245,9 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   onSignPact,
   onBreakPact,
   onSystemTrade,
+  onUpsertAutoTradeRule,
+  onToggleAutoTradeRule,
+  onRemoveAutoTradeRule,
   onCreateP2PListing,
   onBuyP2PListing,
   onCancelP2PListing,
@@ -66,9 +255,15 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   onClose,
 }) => {
   const dict = t(lang);
+  const autoCopy = AUTO_TRADE_COPY[lang] ?? AUTO_TRADE_COPY.en;
   const [activeTab, setActiveTab] = useState<'diplomacy' | 'market'>(initialTab);
   const [peaceMinutes, setPeaceMinutes] = useState<number>(3);
   const [sysQty, setSysQty] = useState<number>(100);
+  const [autoResource, setAutoResource] = useState<ResourceNodeKind>('wheat');
+  const [autoSide, setAutoSide] = useState<'sell' | 'buy'>('sell');
+  const [autoThreshold, setAutoThreshold] = useState<string>('1000');
+  const [autoQty, setAutoQty] = useState<string>('800');
+  const [autoFeedback, setAutoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [p2pResource, setP2pResource] = useState<ResourceNodeKind>('wood');
   const [p2pQty, setP2pQty] = useState<string>('100');
   const [p2pPrice, setP2pPrice] = useState<string>(hud.mode === 'demo' ? '1000' : '0.5');
@@ -154,6 +349,35 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleAddAutoRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAutoFeedback(null);
+    const thresholdVal = Math.round(Number(autoThreshold) || 0);
+    const qtyVal = Math.round(Number(autoQty) || 0);
+    const res = onUpsertAutoTradeRule({
+      resource: autoResource,
+      side: autoSide,
+      threshold: thresholdVal,
+      quantity: qtyVal,
+    });
+    if (res.ok) {
+      setAutoFeedback({ ok: true, text: autoCopy.addedOk });
+    } else {
+      setAutoFeedback({ ok: false, text: res.reason || 'Error' });
+    }
+  };
+
+  const handleSelectAutoSide = (nextSide: 'sell' | 'buy') => {
+    setAutoSide(nextSide);
+    if (nextSide === 'buy' && autoThreshold === '1000' && autoQty === '800') {
+      setAutoThreshold('150');
+      setAutoQty('200');
+    } else if (nextSide === 'sell' && autoThreshold === '150' && autoQty === '200') {
+      setAutoThreshold('1000');
+      setAutoQty('800');
     }
   };
 
@@ -527,7 +751,247 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
                 </div>
               </div>
 
-              {/* MARKET SECTION 2: LIVE PLAYER-TO-PLAYER (P2P) ORDER BOOK */}
+              {/* MARKET SECTION 2: AUTOMATED TRADE CONTRACTS */}
+              <div
+                className="p-3 bg-white border border-[#24221C] flex flex-col gap-2.5"
+                style={{ borderRadius: '6px' }}
+                data-testid="auto-trade-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#24221C]/15 pb-2">
+                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#24221C]">
+                    <Repeat className="w-4 h-4 text-[#B45309] shrink-0" />
+                    <span>{autoCopy.sectionTitle}</span>
+                  </div>
+                  <div
+                    className="flex items-center gap-1 px-2 py-0.5 bg-[#F9F7F2] border border-[#24221C]/30 text-[11px] font-semibold text-[#57534E]"
+                    style={{ borderRadius: '4px' }}
+                    data-testid="ai-auto-trade-count"
+                  >
+                    <Bot className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                    <span>{autoCopy.aiActiveLabel(hud.enemyAutoTradeActiveCount)}</span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-[#57534E]">{autoCopy.hint}</p>
+
+                <form
+                  onSubmit={handleAddAutoRule}
+                  className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end"
+                >
+                  <div className="flex flex-col gap-1 sm:col-span-2">
+                    <label
+                      htmlFor="auto-res-select"
+                      className="text-[11px] font-semibold text-[#3E3A30]"
+                    >
+                      {autoCopy.resourceLabel}
+                    </label>
+                    <select
+                      id="auto-res-select"
+                      data-testid="auto-trade-resource"
+                      value={autoResource}
+                      onChange={(e) => setAutoResource(e.target.value as ResourceNodeKind)}
+                      className="px-2 py-1.5 bg-[#F9F7F2] border border-[#24221C] text-xs font-bold"
+                      style={{ borderRadius: '5px' }}
+                    >
+                      {RESOURCE_LIST.map((rk) => (
+                        <option key={rk} value={rk}>
+                          {getResourceLabel(lang, rk)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col gap-1 sm:col-span-3">
+                    <span className="text-[11px] font-semibold text-[#3E3A30]">
+                      {autoCopy.modeLabel}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        data-testid="auto-trade-side-sell"
+                        onClick={() => handleSelectAutoSide('sell')}
+                        className={`py-1.5 px-2 text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
+                          autoSide === 'sell'
+                            ? 'bg-[#FEF3C7] text-[#92400E] border-[#24221C]'
+                            : 'bg-[#F9F7F2] text-[#57534E] border-[#24221C]/40'
+                        }`}
+                        style={{ borderRadius: '4px' }}
+                      >
+                        {autoCopy.sideSell}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="auto-trade-side-buy"
+                        onClick={() => handleSelectAutoSide('buy')}
+                        className={`py-1.5 px-2 text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
+                          autoSide === 'buy'
+                            ? 'bg-[#DCFCE7] text-[#14532D] border-[#24221C]'
+                            : 'bg-[#F9F7F2] text-[#57534E] border-[#24221C]/40'
+                        }`}
+                        style={{ borderRadius: '4px' }}
+                      >
+                        {autoCopy.sideBuy}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1 sm:col-span-3">
+                    <label
+                      htmlFor="auto-threshold-input"
+                      className="text-[11px] font-semibold text-[#3E3A30]"
+                    >
+                      {autoSide === 'sell' ? autoCopy.thresholdLabelSell : autoCopy.thresholdLabelBuy}
+                    </label>
+                    <input
+                      id="auto-threshold-input"
+                      data-testid="auto-trade-threshold"
+                      type="number"
+                      min={1}
+                      max={999999}
+                      value={autoThreshold}
+                      onChange={(e) => setAutoThreshold(e.target.value)}
+                      className="px-2 py-1.5 bg-[#F9F7F2] border border-[#24221C] text-xs font-mono-num"
+                      style={{ borderRadius: '5px' }}
+                      dir="ltr"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1 sm:col-span-2">
+                    <label
+                      htmlFor="auto-qty-input"
+                      className="text-[11px] font-semibold text-[#3E3A30]"
+                    >
+                      {autoCopy.qtyLabel}
+                    </label>
+                    <input
+                      id="auto-qty-input"
+                      data-testid="auto-trade-qty"
+                      type="number"
+                      min={1}
+                      max={50000}
+                      value={autoQty}
+                      onChange={(e) => setAutoQty(e.target.value)}
+                      className="px-2 py-1.5 bg-[#F9F7F2] border border-[#24221C] text-xs font-mono-num"
+                      style={{ borderRadius: '5px' }}
+                      dir="ltr"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    data-testid="auto-trade-add-btn"
+                    className="col-span-2 sm:col-span-2 py-1.5 px-3 bg-[#B45309] hover:bg-[#92400E] text-white text-xs font-bold border border-[#24221C] cursor-pointer whitespace-nowrap"
+                    style={{ borderRadius: '5px' }}
+                  >
+                    {autoCopy.addBtn}
+                  </button>
+                </form>
+
+                {autoFeedback && (
+                  <p
+                    className={`text-xs font-bold ${
+                      autoFeedback.ok ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {autoFeedback.text}
+                  </p>
+                )}
+
+                <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto" data-testid="auto-trade-list">
+                  {hud.autoTradeRules.length === 0 ? (
+                    <div className="text-xs text-[#57534E] text-center py-2.5 bg-[#F9F7F2] border border-dashed border-[#24221C]/30">
+                      {autoCopy.emptyText}
+                    </div>
+                  ) : (
+                    hud.autoTradeRules.map((rule) => {
+                      const stock = Math.round(resources[rule.resource] ?? 0);
+                      const isSell = rule.side === 'sell';
+                      return (
+                        <div
+                          key={rule.id}
+                          data-testid={`auto-trade-rule-${rule.id}`}
+                          className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border text-xs ${
+                            rule.enabled
+                              ? 'bg-[#F9F7F2] border-[#24221C]/40'
+                              : 'bg-[#E7E5E4] border-[#24221C]/25 opacity-75'
+                          }`}
+                          style={{ borderRadius: '5px' }}
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-bold border ${
+                                isSell
+                                  ? 'bg-[#FEF3C7] text-[#92400E] border-[#D97706]'
+                                  : 'bg-[#DCFCE7] text-[#14532D] border-[#15803D]'
+                              }`}
+                              style={{ borderRadius: '4px' }}
+                            >
+                              {isSell ? autoCopy.sellShort : autoCopy.buyShort}
+                            </span>
+                            <span className="font-extrabold text-[#24221C]">
+                              {getResourceLabel(lang, rule.resource)}
+                            </span>
+                            <span className="font-mono-num font-bold text-[#1D4ED8]" dir="ltr">
+                              {isSell ? '≥' : '≤'} {rule.threshold.toLocaleString('en-US')}
+                            </span>
+                            <span className="text-[#24221C] font-semibold">
+                              {autoCopy.qtyShort}:{' '}
+                              <strong className="font-mono-num">
+                                {rule.quantity.toLocaleString('en-US')}
+                              </strong>
+                            </span>
+                            <span className="text-[11px] text-[#57534E] font-mono-num">
+                              ({autoCopy.stockLabel}: {stock.toLocaleString('en-US')})
+                            </span>
+                            {(rule.executionsCount ?? 0) > 0 && (
+                              <span
+                                className="px-1.5 py-0.5 bg-white border border-[#24221C]/25 text-[10px] font-mono-num font-bold text-[#15803D]"
+                                style={{ borderRadius: '4px' }}
+                                dir="ltr"
+                              >
+                                ×{rule.executionsCount}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`auto-trade-toggle-${rule.id}`}
+                              onClick={() => onToggleAutoTradeRule(rule.id)}
+                              className={`px-2 py-1 text-[11px] font-bold border flex items-center gap-1 cursor-pointer ${
+                                rule.enabled
+                                  ? 'bg-[#DCFCE7] hover:bg-[#BBF7D0] text-[#14532D] border-[#15803D]'
+                                  : 'bg-white hover:bg-[#EDE7DA] text-[#57534E] border-[#24221C]/50'
+                              }`}
+                              style={{ borderRadius: '4px' }}
+                            >
+                              {rule.enabled ? (
+                                <Pause className="w-3 h-3" />
+                              ) : (
+                                <Play className="w-3 h-3" />
+                              )}
+                              <span>{rule.enabled ? autoCopy.activeLabel : autoCopy.pausedLabel}</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Delete"
+                              data-testid={`auto-trade-delete-${rule.id}`}
+                              onClick={() => onRemoveAutoTradeRule(rule.id)}
+                              className="p-1 bg-white hover:bg-[#FEE2E2] text-[#B91C1C] border border-[#24221C]/60 cursor-pointer"
+                              style={{ borderRadius: '4px' }}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* MARKET SECTION 3: LIVE PLAYER-TO-PLAYER (P2P) ORDER BOOK */}
               <div className="p-3 bg-white border border-[#24221C] flex flex-col gap-2.5" style={{ borderRadius: '6px' }}>
                 <div className="flex items-center justify-between border-b border-[#24221C]/15 pb-2">
                   <div className="flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#24221C]">

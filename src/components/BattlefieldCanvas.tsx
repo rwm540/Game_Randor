@@ -32,6 +32,7 @@ import { gameAudio } from '../game/audio';
 import { isWorldPointInCameraAudioZone } from '../game/audioCatalog';
 import {
   ActiveMissile,
+  AutoTradeRule,
   Building,
   BuildingKind,
   CrestId,
@@ -116,6 +117,9 @@ export interface HudSnapshot {
   coinsSpent: number;
   liveCoinsEarned: number;
   eventMessage: string;
+  autoTradeRules: AutoTradeRule[];
+  enemyAutoTradeActiveCount: number;
+  territoryAreaSqM: number;
 }
 
 interface BattlefieldCanvasProps {
@@ -209,6 +213,17 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
   const placedMissileCount = (state.placedMissiles ?? []).filter(
     (pm) => pm.faction === myFaction && pm.hp > 0
   ).length;
+  const autoTradeRules = (state.factionAutoTradeRules?.[myFaction] ?? []).map((r) => ({ ...r }));
+  let enemyAutoTradeActiveCount = 0;
+  for (const ef of state.activeEnemyFactions) {
+    if (ef === myFaction) continue;
+    const alive = state.buildings.some((b) => b.faction === ef && b.kind === 'castle' && b.hp > 0);
+    if (!alive) continue;
+    const efRules = state.factionAutoTradeRules?.[ef] ?? [];
+    enemyAutoTradeActiveCount += efRules.filter((r) => r.enabled).length;
+  }
+  getTerritoryContours(state);
+  const territoryAreaSqM = cachedTerritoryAreas.get(myFaction) ?? 0;
   return {
     mode: state.mode,
     demoPlayerName: state.factionNames?.[myFaction] || state.demoPlayerName,
@@ -273,6 +288,9 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     coinsSpent: state.stats.coinsSpent,
     liveCoinsEarned: state.stats.liveCoinsEarned,
     eventMessage: state.lastEventMessage,
+    autoTradeRules,
+    enemyAutoTradeActiveCount,
+    territoryAreaSqM,
   };
 }
 
@@ -1725,19 +1743,26 @@ const MARCHING_EDGES: Record<number, Array<[number, number]>> = {
 
 let cachedTerritorySig = '';
 let cachedTerritoryContours = new Map<Faction, number[]>();
+let cachedTerritoryAreas = new Map<Faction, number>();
 
 function getTerritoryContours(state: RtsMatchState): Map<Faction, number[]> {
   const hubs = state.buildings.filter(
     (b) => b.hp > 0 && (b.kind === 'castle' || b.kind === 'barracks')
   );
+  const flagBearers = state.units.filter(
+    (u) => !u.isDead && u.kind === 'flag_bearer'
+  );
   const sig =
     `${state.terrainSeed}:${state.worldWidth}x${state.worldHeight}|` +
-    hubs.map((b) => `${b.id}:${b.faction}:${b.kind}:${Math.round(b.x)}:${Math.round(b.y)}`).join('|');
+    hubs.map((b) => `${b.id}:${b.faction}:${b.kind}:${Math.round(b.x)}:${Math.round(b.y)}`).join('|') +
+    '|' +
+    flagBearers.map((u) => `${u.id}:${u.faction}:${Math.round(u.x / 16)}:${Math.round(u.y / 16)}`).join('|');
   if (sig === cachedTerritorySig) {
     return cachedTerritoryContours;
   }
 
   const nextMap = new Map<Faction, number[]>();
+  const nextAreas = new Map<Faction, number>();
   const factions = Array.from(new Set(hubs.map((h) => h.faction)));
   const cols = Math.ceil(state.worldWidth / TERRITORY_GRID_STEP);
   const rows = Math.ceil(state.worldHeight / TERRITORY_GRID_STEP);
@@ -1745,18 +1770,27 @@ function getTerritoryContours(state: RtsMatchState): Map<Faction, number[]> {
 
   for (const faction of factions) {
     const field = new Float32Array(stride * (rows + 1));
+    let insideCells = 0;
     for (let r = 0; r <= rows; r++) {
       const y = Math.min(state.worldHeight, r * TERRITORY_GRID_STEP);
       for (let c = 0; c <= cols; c++) {
         const x = Math.min(state.worldWidth, c * TERRITORY_GRID_STEP);
         const ownM = getFactionTerritoryMargin(state, faction, x, y);
         const enemyM = getBestEnemyTerritoryMargin(state, faction, x, y);
-        field[r * stride + c] =
+        const val =
           enemyM < -TERRITORY_NEUTRAL_GAP
             ? ownM
             : Math.min(ownM, ownM - enemyM - TERRITORY_NEUTRAL_GAP);
+        field[r * stride + c] = val;
+        if (r < rows && c < cols && val >= 0) {
+          insideCells += 1;
+        }
       }
     }
+    nextAreas.set(
+      faction,
+      Math.round((insideCells * TERRITORY_GRID_STEP * TERRITORY_GRID_STEP) / 100)
+    );
 
     const segs: number[] = [];
     for (let r = 0; r < rows; r++) {
@@ -1802,6 +1836,7 @@ function getTerritoryContours(state: RtsMatchState): Map<Faction, number[]> {
 
   cachedTerritorySig = sig;
   cachedTerritoryContours = nextMap;
+  cachedTerritoryAreas = nextAreas;
   return nextMap;
 }
 
@@ -2240,6 +2275,7 @@ function renderScene(
             rifle_scout: dict.rifleScout,
             rifle_elite: dict.rifleElite,
             bomber: dict.bomber,
+            flag_bearer: dict.flagBearer,
             tank: dict.tank,
           };
           return map[activeOrder.unitKind];
@@ -2467,7 +2503,8 @@ function renderScene(
     if (u.x < visLeft - 60 || u.x > visRight + 60 || u.y < visTop - 60 || u.y > visBottom + 60) {
       continue;
     }
-    renderUnit(ctx, u, atlas, state.selectedUnitIds.includes(u.id));
+    const unitCrestId = state.factionCrests?.[u.faction] ?? 'crest5';
+    renderUnit(ctx, u, atlas, state.selectedUnitIds.includes(u.id), crests[unitCrestId], now);
   }
 
   for (const p of state.projectiles) {
@@ -3327,7 +3364,9 @@ function renderUnit(
   ctx: CanvasRenderingContext2D,
   u: Unit,
   atlas: SpriteAtlas,
-  isSelected: boolean
+  isSelected: boolean,
+  crestImg?: HTMLImageElement,
+  now = 0
 ): void {
   const factionColor = getFactionColor(u.faction);
   ctx.save();
@@ -3552,7 +3591,7 @@ function renderUnit(
     const recoilShift = -u.recoil * 4;
     ctx.rotate(u.angle + Math.PI * 0.5);
     ctx.translate(0, -recoilShift);
-    const spriteSize = u.kind === 'bomber' ? 42 : 38;
+    const spriteSize = u.kind === 'bomber' ? 42 : u.kind === 'flag_bearer' ? 40 : 38;
     const drawn = drawCroppedSprite(ctx, atlas, u.kind, 0, 0, spriteSize, spriteSize * 1.15);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
@@ -3567,6 +3606,56 @@ function renderUnit(
       ctx.fill();
     }
     ctx.restore();
+
+    if (u.kind === 'flag_bearer' && !u.isDead) {
+      // Dynamic territory influence halo around Flag-Bearer
+      const pulseR = u.radius + 10 + Math.sin(now * 0.005 + u.x * 0.02) * 2;
+      ctx.save();
+      ctx.strokeStyle = factionColor;
+      ctx.globalAlpha = 0.36;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Upright faction crest standard flying above the Flag-Bearer
+      const wave = Math.sin(now * 0.008 + u.x * 0.03) * 1.6;
+      const poleX = 10;
+      const poleBaseY = 4;
+      const poleTopY = -30;
+      ctx.strokeStyle = '#24221C';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(poleX, poleBaseY);
+      ctx.lineTo(poleX, poleTopY);
+      ctx.stroke();
+
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(poleX, poleTopY, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      const flagW = 20;
+      const flagH = 13;
+      const flagX = poleX + 1;
+      const flagY = poleTopY + 1 + wave * 0.35;
+      if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
+        ctx.save();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(flagX, flagY, flagW, flagH);
+        ctx.drawImage(crestImg, flagX + 1, flagY + 1, flagW - 2, flagH - 2);
+        ctx.strokeStyle = factionColor;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(flagX, flagY, flagW, flagH);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = factionColor;
+        ctx.fillRect(flagX, flagY, flagW, flagH);
+      }
+    }
   }
 
   if ((u.hp < u.maxHp || isSelected) && !u.isDead) {

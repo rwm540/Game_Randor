@@ -101,11 +101,13 @@ test('water and wheat govern ration efficiency up to 100%', () => {
 test('Randor Demo and Live unit dollar scales and $1-$1000 deposit 4x conversion', () => {
   assert.equal(DEMO_UNIT_DOLLAR_COSTS.tank, 50000);
   assert.equal(DEMO_UNIT_DOLLAR_COSTS.bomber, 12000);
+  assert.equal(DEMO_UNIT_DOLLAR_COSTS.flag_bearer, 8000);
   assert.equal(DEMO_UNIT_DOLLAR_COSTS.rifle_scout, 1000);
   assert.equal(DEMO_UNIT_DOLLAR_COSTS.rifle_elite, 5000);
 
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.tank, 100);
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.bomber, 65);
+  assert.equal(LIVE_UNIT_DOLLAR_COSTS.flag_bearer, 35);
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.rifle_scout, 5);
   assert.equal(LIVE_UNIT_DOLLAR_COSTS.rifle_elite, 50);
 

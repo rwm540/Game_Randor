@@ -100,7 +100,9 @@ export interface TranslationBundle {
   rifleScout: string;
   rifleElite: string;
   bomber: string;
+  flagBearer: string;
   tank: string;
+  territoryAreaLabel: string;
   selectAllArmy: string;
   cancelBuild: string;
   diplomacyBtn: string;
@@ -209,7 +211,9 @@ const FA: TranslationBundle = {
   rifleScout: 'پیشرو',
   rifleElite: 'گارد',
   bomber: 'توپ‌انداز',
+  flagBearer: 'پرچمدار',
   tank: 'تانک',
+  territoryAreaLabel: 'متراژ',
   selectAllArmy: 'کل ارتش [Ctrl+A]',
   cancelBuild: 'لغو ساخت',
   diplomacyBtn: 'صلح و پیمان',
@@ -319,7 +323,9 @@ const EN: TranslationBundle = {
   rifleScout: 'Scout',
   rifleElite: 'Guard',
   bomber: 'Bomber',
+  flagBearer: 'Flag Bearer',
   tank: 'Tank',
+  territoryAreaLabel: 'Land',
   selectAllArmy: 'All Army [Ctrl+A]',
   cancelBuild: 'Cancel',
   diplomacyBtn: 'Diplomacy',
@@ -428,7 +434,9 @@ const RU: TranslationBundle = {
   rifleScout: 'Разведчик',
   rifleElite: 'Гвардия',
   bomber: 'Бомбардир',
+  flagBearer: 'Знаменосец',
   tank: 'Танк',
+  territoryAreaLabel: 'Земля',
   selectAllArmy: 'Вся армия [Ctrl+A]',
   cancelBuild: 'Отмена',
   diplomacyBtn: 'Мир / Союз',
@@ -537,7 +545,9 @@ const UK: TranslationBundle = {
   rifleScout: 'Розвідник',
   rifleElite: 'Гвардія',
   bomber: 'Бомбардир',
+  flagBearer: 'Прапороносець',
   tank: 'Танк',
+  territoryAreaLabel: 'Земля',
   selectAllArmy: 'Вся армія [Ctrl+A]',
   cancelBuild: 'Скасувати',
   diplomacyBtn: 'Мир / Союз',
@@ -647,7 +657,9 @@ const ZH: TranslationBundle = {
   rifleScout: '斥候',
   rifleElite: '精锐',
   bomber: '炮兵',
+  flagBearer: '旗手',
   tank: '坦克',
+  territoryAreaLabel: '领土',
   selectAllArmy: '全军 [Ctrl+A]',
   cancelBuild: '取消建造',
   diplomacyBtn: '外交条约',
@@ -756,7 +768,9 @@ const JA: TranslationBundle = {
   rifleScout: '偵察兵',
   rifleElite: '親衛隊',
   bomber: '砲撃兵',
+  flagBearer: '旗手',
   tank: '重戦車',
+  territoryAreaLabel: '領土',
   selectAllArmy: '全軍選択 [Ctrl+A]',
   cancelBuild: '建設中止',
   diplomacyBtn: '和平・同盟',
@@ -865,7 +879,9 @@ const DE: TranslationBundle = {
   rifleScout: 'Späher',
   rifleElite: 'Garde',
   bomber: 'Werfer',
+  flagBearer: 'Fahnenträger',
   tank: 'Panzer',
+  territoryAreaLabel: 'Gebiet',
   selectAllArmy: 'Alle Einheiten [Ctrl+A]',
   cancelBuild: 'Abbrechen',
   diplomacyBtn: 'Diplomatie',

@@ -88,6 +88,7 @@ const UNIT_OPTIONS: UnitKind[] = [
   'rifle_diamond',
   'rifle_scout',
   'rifle_elite',
+  'flag_bearer',
   'bomber',
   'tank',
 ];
@@ -262,6 +263,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         return dict.rifleElite;
       case 'bomber':
         return dict.bomber;
+      case 'flag_bearer':
+        return dict.flagBearer;
       case 'tank':
       default:
         return dict.tank;
@@ -390,6 +393,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }`}
               >
                 {hud.rationPct}%
+              </span>
+              <span
+                data-testid="hud-territory-area"
+                className="font-mono-num font-bold text-[#14532D] bg-[#DCFCE7] border border-[#15803D]/40 px-1.5 py-0.5 text-[10px]"
+                style={{ borderRadius: '4px' }}
+                title={dict.territoryAreaLabel}
+              >
+                {dict.territoryAreaLabel}: {hud.territoryAreaSqM.toLocaleString('en-US')}
               </span>
             </div>
           </div>
@@ -934,7 +945,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span>{dict.selectAllArmy}</span>
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="grid grid-cols-4 gap-1">
                   {UNIT_OPTIONS.map((kind) => {
                     const unitDollar = getUnitDollarCost(kind, hud.mode);
                     const affordable = canAffordUnitFull(resources, hud.gameDollars, kind, hud.mode);

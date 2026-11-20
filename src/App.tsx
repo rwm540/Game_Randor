@@ -22,10 +22,13 @@ import {
   deployCoinSupplyDrop,
   getFactionLayout,
   queueUnitTraining,
+  removeAutoTradeRule,
   rollRandomLiveEnemyCount,
   signDiplomacyPact,
+  toggleAutoTradeRule,
   tradeWithSystemMarket,
   transferUnitsToAlliedBase,
+  upsertAutoTradeRule,
 } from './game/rtsEngine';
 import { CrestAtlas, SpriteAtlas, loadCrestAtlas, loadSpriteAtlas } from './game/sprites';
 import { generateRandomMapSeed } from './game/terrain';
@@ -854,6 +857,63 @@ export default function App() {
     [syncHudNow]
   );
 
+  const handleUpsertAutoTradeRule = useCallback(
+    (input: {
+      id?: string;
+      resource: ResourceNodeKind;
+      side: 'sell' | 'buy';
+      threshold: number;
+      quantity: number;
+    }): { ok: boolean; reason?: string } => {
+      const state = matchRef.current;
+      const myFac = state.controlledFaction || 'player';
+      const res = upsertAutoTradeRule(state, myFac, input);
+      if (res.ok) {
+        if (state.roomCode) {
+          mpClientRef.current?.send({
+            type: 'cmd:set_auto_trade',
+            rules: state.factionAutoTradeRules?.[myFac] ?? [],
+          });
+        }
+        syncHudNow();
+      }
+      return { ok: res.ok, reason: res.reason };
+    },
+    [syncHudNow]
+  );
+
+  const handleToggleAutoTradeRule = useCallback(
+    (ruleId: string) => {
+      const state = matchRef.current;
+      const myFac = state.controlledFaction || 'player';
+      if (!toggleAutoTradeRule(state, myFac, ruleId)) return;
+      if (state.roomCode) {
+        mpClientRef.current?.send({
+          type: 'cmd:set_auto_trade',
+          rules: state.factionAutoTradeRules?.[myFac] ?? [],
+        });
+      }
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
+  const handleRemoveAutoTradeRule = useCallback(
+    (ruleId: string) => {
+      const state = matchRef.current;
+      const myFac = state.controlledFaction || 'player';
+      if (!removeAutoTradeRule(state, myFac, ruleId)) return;
+      if (state.roomCode) {
+        mpClientRef.current?.send({
+          type: 'cmd:set_auto_trade',
+          rules: state.factionAutoTradeRules?.[myFac] ?? [],
+        });
+      }
+      syncHudNow();
+    },
+    [syncHudNow]
+  );
+
   const handleCreateP2PListing = useCallback(
     async (resource: ResourceNodeKind, quantity: number, priceDollars: number) => {
       const state = matchRef.current;
@@ -1041,6 +1101,9 @@ export default function App() {
           onSignPact={handleSignPact}
           onBreakPact={handleBreakPact}
           onSystemTrade={handleSystemTrade}
+          onUpsertAutoTradeRule={handleUpsertAutoTradeRule}
+          onToggleAutoTradeRule={handleToggleAutoTradeRule}
+          onRemoveAutoTradeRule={handleRemoveAutoTradeRule}
           onCreateP2PListing={handleCreateP2PListing}
           onBuyP2PListing={handleBuyP2PListing}
           onCancelP2PListing={handleCancelP2PListing}

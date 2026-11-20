@@ -16,6 +16,7 @@ export type SpriteKey =
   | 'rifle_scout'
   | 'rifle_elite'
   | 'bomber'
+  | 'flag_bearer'
   | 'rifle_bullet'
   | 'missile_1'
   | 'missile_2'
@@ -40,6 +41,7 @@ export const SPRITE_PATHS: Record<Exclude<SpriteKey, 'tank'>, string> = {
   rifle_scout: '/assets/aistudio/O_player_5_65b69802.svg',
   rifle_elite: '/assets/aistudio/OO_Player_6_c30bd391.svg',
   bomber: '/assets/aistudio/bombcharcter_d2fea7bc.svg',
+  flag_bearer: '/assets/aistudio/flag_bearer.svg',
   rifle_bullet: '/assets/aistudio/Glossy_Brass_Rifle_Cartridge_Sprite_e4302183.png',
   missile_1: '/assets/aistudio/Glossy_Retro_Rocket_Icon_69c9803d.png',
   missile_2: '/assets/aistudio/Glossy_Red_and_Gold_Rocket_Icon_5fb40ba0.png',

@@ -27,6 +27,7 @@ import {
   AiBuildPlan,
   AiBuildStyle,
   AiDoctrine,
+  AutoTradeRule,
   Building,
   BuildingKind,
   CrestId,
@@ -599,9 +600,10 @@ export function tradeWithSystemMarket(
   faction: Faction,
   resource: ResourceNodeKind,
   side: 'buy' | 'sell',
-  rawQuantity: number
+  rawQuantity: number,
+  silent = false
 ): { ok: boolean; reason?: string; dollarsDelta: number } {
-  const quantity = Math.max(10, Math.min(1000, Math.round(rawQuantity)));
+  const quantity = Math.max(1, Math.min(50000, Math.round(rawQuantity)));
   const prices = getSystemResourcePrices(state.mode, Math.floor(state.stats.elapsedSeconds / 15));
   const res = state.factionResources[faction];
   const dollars = state.factionDollars[faction] ?? 0;
@@ -613,7 +615,7 @@ export function tradeWithSystemMarket(
     const proceeds = Math.round(quantity * prices[resource].sellPerUnit * 100) / 100;
     res[resource] -= quantity;
     state.factionDollars[faction] = Math.round((dollars + proceeds) * 100) / 100;
-    if (faction === state.controlledFaction) {
+    if (!silent && faction === state.controlledFaction) {
       state.lastEventMessage = `${quantity} واحد منبع به سیستم فروخته شد (+$${proceeds}).`;
       state.lastEventCounter += 1;
     }
@@ -626,11 +628,234 @@ export function tradeWithSystemMarket(
   }
   state.factionDollars[faction] = Math.round((dollars - cost) * 100) / 100;
   res[resource] += quantity;
-  if (faction === state.controlledFaction) {
+  if (!silent && faction === state.controlledFaction) {
     state.lastEventMessage = `${quantity} واحد منبع از سیستم خریداری شد (-$${cost}).`;
     state.lastEventCounter += 1;
   }
   return { ok: true, dollarsDelta: -cost };
+}
+
+export function buildDefaultAiAutoTradeRules(doctrine: AiDoctrine, seedHint = 0): AutoTradeRule[] {
+  const sellScale = doctrine === 'boom' || doctrine === 'diplomat' ? 1.2 : doctrine === 'rush' ? 0.8 : 1.0;
+  const rules: AutoTradeRule[] = [
+    {
+      id: `ai_sell_wheat_${seedHint}`,
+      resource: 'wheat',
+      side: 'sell',
+      threshold: Math.round(380 * sellScale),
+      quantity: Math.round(240 * sellScale),
+      enabled: true,
+      executionsCount: 0,
+    },
+    {
+      id: `ai_sell_water_${seedHint}`,
+      resource: 'water',
+      side: 'sell',
+      threshold: Math.round(380 * sellScale),
+      quantity: Math.round(240 * sellScale),
+      enabled: true,
+      executionsCount: 0,
+    },
+    {
+      id: `ai_sell_wood_${seedHint}`,
+      resource: 'wood',
+      side: 'sell',
+      threshold: Math.round(360 * sellScale),
+      quantity: Math.round(220 * sellScale),
+      enabled: true,
+      executionsCount: 0,
+    },
+    {
+      id: `ai_sell_stone_${seedHint}`,
+      resource: 'stone',
+      side: 'sell',
+      threshold: Math.round(320 * sellScale),
+      quantity: Math.round(200 * sellScale),
+      enabled: true,
+      executionsCount: 0,
+    },
+    {
+      id: `ai_buy_wood_${seedHint}`,
+      resource: 'wood',
+      side: 'buy',
+      threshold: 55,
+      quantity: 80,
+      enabled: true,
+      executionsCount: 0,
+    },
+    {
+      id: `ai_buy_stone_${seedHint}`,
+      resource: 'stone',
+      side: 'buy',
+      threshold: 50,
+      quantity: 80,
+      enabled: true,
+      executionsCount: 0,
+    },
+  ];
+  return rules;
+}
+
+export function upsertAutoTradeRule(
+  state: RtsMatchState,
+  faction: Faction,
+  input: {
+    id?: string;
+    resource: ResourceNodeKind;
+    side: 'sell' | 'buy';
+    threshold: number;
+    quantity: number;
+    enabled?: boolean;
+  }
+): { ok: boolean; reason?: string; rule?: AutoTradeRule } {
+  const threshold = Math.round(Number(input.threshold) || 0);
+  const quantity = Math.round(Number(input.quantity) || 0);
+  if (threshold < 1 || threshold > 999999) {
+    return { ok: false, reason: 'حد آستانه باید بین ۱ تا ۹۹۹٬۹۹۹ باشد.' };
+  }
+  if (quantity < 1 || quantity > 50000) {
+    return { ok: false, reason: 'مقدار معامله باید بین ۱ تا ۵۰٬۰۰۰ باشد.' };
+  }
+  if (!state.factionAutoTradeRules) {
+    state.factionAutoTradeRules = {} as Record<Faction, AutoTradeRule[]>;
+  }
+  const list = state.factionAutoTradeRules[faction] ?? [];
+  const existingIdx = input.id ? list.findIndex((r) => r.id === input.id) : -1;
+  if (existingIdx >= 0) {
+    const updated: AutoTradeRule = {
+      ...list[existingIdx],
+      resource: input.resource,
+      side: input.side,
+      threshold,
+      quantity,
+      enabled: input.enabled ?? list[existingIdx].enabled,
+    };
+    list[existingIdx] = updated;
+    state.factionAutoTradeRules[faction] = [...list];
+    return { ok: true, rule: updated };
+  }
+  if (list.length >= 16) {
+    return { ok: false, reason: 'حداکثر ۱۶ قرارداد خودکار فعال هم‌زمان مجاز است.' };
+  }
+  const created: AutoTradeRule = {
+    id: input.id || nextId(state, 'atr'),
+    resource: input.resource,
+    side: input.side,
+    threshold,
+    quantity,
+    enabled: input.enabled ?? true,
+    executionsCount: 0,
+  };
+  state.factionAutoTradeRules[faction] = [...list, created];
+  return { ok: true, rule: created };
+}
+
+export function toggleAutoTradeRule(state: RtsMatchState, faction: Faction, ruleId: string): boolean {
+  const list = state.factionAutoTradeRules?.[faction];
+  if (!list) return false;
+  const target = list.find((r) => r.id === ruleId);
+  if (!target) return false;
+  target.enabled = !target.enabled;
+  return true;
+}
+
+export function removeAutoTradeRule(state: RtsMatchState, faction: Faction, ruleId: string): boolean {
+  const list = state.factionAutoTradeRules?.[faction];
+  if (!list) return false;
+  const next = list.filter((r) => r.id !== ruleId);
+  if (next.length === list.length) return false;
+  state.factionAutoTradeRules![faction] = next;
+  return true;
+}
+
+export function setFactionAutoTradeRules(
+  state: RtsMatchState,
+  faction: Faction,
+  rules: AutoTradeRule[]
+): void {
+  if (!state.factionAutoTradeRules) {
+    state.factionAutoTradeRules = {} as Record<Faction, AutoTradeRule[]>;
+  }
+  const validRes = new Set<ResourceNodeKind>(['water', 'wheat', 'wood', 'stone']);
+  const prevById = new Map((state.factionAutoTradeRules[faction] ?? []).map((r) => [r.id, r]));
+  const sanitized: AutoTradeRule[] = [];
+  for (const r of rules.slice(0, 16)) {
+    if (!validRes.has(r.resource)) continue;
+    const threshold = Math.max(1, Math.min(999999, Math.round(Number(r.threshold) || 0)));
+    const quantity = Math.max(1, Math.min(50000, Math.round(Number(r.quantity) || 0)));
+    const id = String(r.id || `atr_${sanitized.length}`).slice(0, 48);
+    const prev = prevById.get(id);
+    sanitized.push({
+      id,
+      resource: r.resource,
+      side: r.side === 'buy' ? 'buy' : 'sell',
+      threshold,
+      quantity,
+      enabled: Boolean(r.enabled),
+      lastTriggeredAt: prev?.lastTriggeredAt,
+      executionsCount: prev?.executionsCount ?? 0,
+    });
+  }
+  state.factionAutoTradeRules[faction] = sanitized;
+}
+
+export function processAutoTradeContracts(state: RtsMatchState, cooldownSeconds = 1.5): number {
+  if (!state.factionAutoTradeRules) return 0;
+  let totalExecuted = 0;
+  const factions: Faction[] = ['player', ...state.activeEnemyFactions];
+
+  for (const faction of factions) {
+    const castleAlive = state.buildings.some(
+      (b) => b.faction === faction && b.kind === 'castle' && b.hp > 0
+    );
+    if (!castleAlive) continue;
+
+    const rules = state.factionAutoTradeRules[faction];
+    if (!rules || rules.length === 0) continue;
+
+    const res = state.factionResources[faction];
+    if (!res) continue;
+
+    for (const rule of rules) {
+      if (!rule.enabled) continue;
+      if (
+        rule.lastTriggeredAt !== undefined &&
+        state.stats.elapsedSeconds - rule.lastTriggeredAt < cooldownSeconds
+      ) {
+        continue;
+      }
+
+      const currentStock = res[rule.resource] ?? 0;
+      if (rule.side === 'sell') {
+        if (currentStock < rule.threshold) continue;
+        const sellQty = Math.min(rule.quantity, Math.floor(currentStock));
+        if (sellQty < 1) continue;
+        const tradeRes = tradeWithSystemMarket(state, faction, rule.resource, 'sell', sellQty, true);
+        if (tradeRes.ok) {
+          rule.lastTriggeredAt = state.stats.elapsedSeconds;
+          rule.executionsCount = (rule.executionsCount ?? 0) + 1;
+          totalExecuted += 1;
+          if (faction === state.controlledFaction) {
+            state.lastEventMessage = `قرارداد فروش اتوماتیک: ${sellQty} واحد فروخته شد (+$${tradeRes.dollarsDelta}).`;
+            state.lastEventCounter += 1;
+          }
+        }
+      } else {
+        if (currentStock > rule.threshold) continue;
+        const tradeRes = tradeWithSystemMarket(state, faction, rule.resource, 'buy', rule.quantity, true);
+        if (tradeRes.ok) {
+          rule.lastTriggeredAt = state.stats.elapsedSeconds;
+          rule.executionsCount = (rule.executionsCount ?? 0) + 1;
+          totalExecuted += 1;
+          if (faction === state.controlledFaction) {
+            state.lastEventMessage = `قرارداد خرید اتوماتیک: ${rule.quantity} واحد خریداری شد (-$${Math.abs(tradeRes.dollarsDelta)}).`;
+            state.lastEventCounter += 1;
+          }
+        }
+      }
+    }
+  }
+  return totalExecuted;
 }
 
 const BASE_NAMES = [
@@ -888,6 +1113,7 @@ export function createInitialMatchState(
   const factionDollars = {} as Record<Faction, number>;
   const factionPopCap = {} as Record<Faction, number>;
   const factionRationEfficiency = {} as Record<Faction, number>;
+  const factionAutoTradeRules = {} as Record<Faction, AutoTradeRule[]>;
   const aiTickTimers = {} as Record<EnemyFaction, number>;
   const aiWaveCounts = {} as Record<EnemyFaction, number>;
   const aiDiscoveredFactions = {} as Record<EnemyFaction, Faction[]>;
@@ -900,6 +1126,7 @@ export function createInitialMatchState(
   factionDollars.player = defaultStartingDollars(mode, true, options?.initialLiveDollars);
   factionPopCap.player = 20;
   factionRationEfficiency.player = 1;
+  factionAutoTradeRules.player = [];
 
   for (let i = 0; i < ENEMY_FACTIONS.length; i++) {
     const ef = ENEMY_FACTIONS[i];
@@ -912,6 +1139,7 @@ export function createInitialMatchState(
     factionDollars[ef] = defaultStartingDollars(mode, isHuman, options?.initialLiveDollars);
     factionPopCap[ef] = 20;
     factionRationEfficiency[ef] = 1;
+    factionAutoTradeRules[ef] = isHuman ? [] : buildDefaultAiAutoTradeRules(doctrine, i + 1);
     aiTickTimers[ef] = 0.8 + rng() * 1.4;
     aiWaveCounts[ef] = 0;
     aiDiscoveredFactions[ef] = [];
@@ -947,6 +1175,7 @@ export function createInitialMatchState(
     factionDollars,
     factionPopCap,
     factionRationEfficiency,
+    factionAutoTradeRules,
     aiDoctrines,
     pacts: [],
     diplomacyTerms,
@@ -1029,8 +1258,34 @@ export function createInitialMatchState(
 
 export const CASTLE_TERRITORY_RADIUS = 660;
 export const BARRACKS_TERRITORY_RADIUS = 480;
+export const FLAG_BEARER_BASE_RADIUS = 165;
+export const FLAG_BEARER_MAX_EXTRA_RADIUS = 360;
 export const TERRITORY_NEUTRAL_GAP = 16;
 export const BARRACKS_EXPANSION_REACH = 380;
+
+function hashStringSeed(id: string): { sx: number; sy: number } {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return { sx: h & 0xffff, sy: (h >>> 16) & 0xffff };
+}
+
+export function computeFlagBearerRadius(state: RtsMatchState, unit: Unit): number {
+  const castle = state.buildings.find(
+    (b) => b.faction === unit.faction && b.kind === 'castle' && b.hp > 0
+  );
+  const layout = getFactionLayout(state, unit.faction);
+  const homeX = castle ? castle.x : layout.castleX;
+  const homeY = castle ? castle.y : layout.castleY;
+  const distFromCastle = Math.hypot(unit.x - homeX, unit.y - homeY);
+  const forwardBonus = Math.min(
+    FLAG_BEARER_MAX_EXTRA_RADIUS,
+    Math.max(0, (distFromCastle - 160) * 0.14)
+  );
+  return FLAG_BEARER_BASE_RADIUS + forwardBonus;
+}
 
 export function getHubOrganicRadius(
   baseR: number,
@@ -1070,7 +1325,35 @@ export function getFactionTerritoryMargin(
     const margin = hubR - dist;
     if (margin > best) best = margin;
   }
+  for (const u of state.units) {
+    if (u.isDead || u.faction !== faction || u.kind !== 'flag_bearer') continue;
+    const flagBaseR = computeFlagBearerRadius(state, u);
+    const dx = x - u.x;
+    const dy = y - u.y;
+    const dist = Math.hypot(dx, dy);
+    const theta = Math.atan2(dy, dx);
+    const { sx, sy } = hashStringSeed(u.id);
+    const hubR = getHubOrganicRadius(flagBaseR, state.terrainSeed, sx, sy, theta);
+    const margin = hubR - dist;
+    if (margin > best) best = margin;
+  }
   return best;
+}
+
+export function computeFactionTerritoryArea(
+  state: RtsMatchState,
+  faction: Faction,
+  step = 96
+): number {
+  let cells = 0;
+  for (let y = step * 0.5; y < state.worldHeight; y += step) {
+    for (let x = step * 0.5; x < state.worldWidth; x += step) {
+      if (isPointInFactionTerritory(state, faction, x, y)) {
+        cells += 1;
+      }
+    }
+  }
+  return cells * step * step;
 }
 
 export function getBestEnemyTerritoryMargin(
@@ -1238,20 +1521,22 @@ export function isValidBuildLocation(
     return false;
   }
 
-  // Nobody may construct inside another faction's organic territory
-  if (isPointInAnyEnemyTerritory(state, faction, x, y)) {
-    return false;
-  }
-
-  // Only barracks can pioneer into unclaimed neutral land (+380px frontier reach);
-  // all other buildings must remain strictly inside the faction's own organic borders.
-  const inOwnTerritory = isPointInFactionTerritory(state, faction, x, y);
-  if (kind === 'barracks') {
-    if (!inOwnTerritory && !canExpandFrontierBarracksAt(state, faction, x, y)) {
+  if (kind !== 'trench') {
+    // Nobody may construct inside another faction's organic territory
+    if (isPointInAnyEnemyTerritory(state, faction, x, y)) {
       return false;
     }
-  } else if (!inOwnTerritory) {
-    return false;
+
+    // Only barracks can pioneer into unclaimed neutral land (+380px frontier reach);
+    // all other non-trench buildings must remain strictly inside the faction's own organic borders.
+    const inOwnTerritory = isPointInFactionTerritory(state, faction, x, y);
+    if (kind === 'barracks') {
+      if (!inOwnTerritory && !canExpandFrontierBarracksAt(state, faction, x, y)) {
+        return false;
+      }
+    } else if (!inOwnTerritory) {
+      return false;
+    }
   }
 
   for (const n of state.resourceNodes) {
@@ -1319,9 +1604,11 @@ export function placeBuilding(
     return {
       ok: false,
       reason:
-        kind === 'barracks'
-          ? 'این موقعیت داخل قلمرو دشمن یا بسیار دور از مرزهای شماست.'
-          : 'این موقعیت خارج از مرز قلمرو شما یا روی ساختمان دیگر است.',
+        kind === 'trench'
+          ? 'این موقعیت خارج از محدوده نقشه یا روی سازه/منبع دیگری قرار دارد.'
+          : kind === 'barracks'
+            ? 'این موقعیت داخل قلمرو دشمن یا بسیار دور از مرزهای شماست.'
+            : 'این موقعیت خارج از مرز قلمرو شما یا روی ساختمان دیگر است.',
     };
   }
   const deducted = deductBuildingFull(resources, dollars, kind, state.mode);
@@ -2308,10 +2595,17 @@ function updateSingleRivalAi(
   const baseTimer = tensionPhase === 'total_war' ? 1.55 : tensionPhase === 'intense' ? 1.85 : 2.15;
   state.aiTickTimers[faction] = (baseTimer + Math.random() * 0.65) * docTimerMult;
 
+  if (!state.factionAutoTradeRules) {
+    state.factionAutoTradeRules = {} as Record<Faction, AutoTradeRule[]>;
+  }
+  if (!state.factionAutoTradeRules[faction] || state.factionAutoTradeRules[faction].length === 0) {
+    state.factionAutoTradeRules[faction] = buildDefaultAiAutoTradeRules(doctrine, faction.length);
+  }
+
   const res = state.factionResources[faction];
   const curCash = state.factionDollars[faction] ?? 0;
 
-  // 1. Active Market Trading (SELL surplus AND BUY scarce resources!)
+  // 1. Active Market Trading (auto-trade contracts execute every tick + tactical emergency surplus sale)
   const aiBuildingsPre = state.buildings.filter((b) => b.faction === faction && b.hp > 0);
   const aiUnitsPre = state.units.filter((u) => u.faction === faction && !u.isDead);
   const woodReserve = 70;
@@ -2421,6 +2715,9 @@ function updateSingleRivalAi(
     latestWf.usedPop < latestWf.popCap
   ) {
     const tankCount = aiUnits.filter((u) => u.kind === 'tank').length;
+    const flagBearerCount =
+      aiUnits.filter((u) => u.kind === 'flag_bearer').length +
+      state.trainingQueue.filter((q) => q.faction === faction && q.unitKind === 'flag_bearer').length;
     const maxTanksByPop = Math.max(1, Math.round(aiUnits.length * plan.tankTargetRatio));
     const preferredUsd = getUnitDollarCost(plan.preferredInfantry, state.mode);
     const canBurstTwo =
@@ -2439,18 +2736,24 @@ function updateSingleRivalAi(
     ) {
       queueUnitTraining(state, 'tank', faction, 1);
     } else if (
-      roll < 0.56 &&
+      flagBearerCount < 1 &&
+      roll < 0.50 &&
+      canAffordUnitFull(res, curDollars, 'flag_bearer', state.mode)
+    ) {
+      queueUnitTraining(state, 'flag_bearer', faction, 1);
+    } else if (
+      roll < 0.58 &&
       canAffordUnitFull(res, curDollars, 'bomber', state.mode)
     ) {
       queueUnitTraining(state, 'bomber', faction, 1);
     } else if (
-      roll < 0.68 &&
+      roll < 0.70 &&
       canAffordUnitFull(res, curDollars, plan.preferredInfantry, state.mode)
     ) {
       queueUnitTraining(state, plan.preferredInfantry, faction, trainBurst);
-    } else if (roll < 0.78 && canAffordUnitFull(res, curDollars, 'rifle_elite', state.mode)) {
+    } else if (roll < 0.80 && canAffordUnitFull(res, curDollars, 'rifle_elite', state.mode)) {
       queueUnitTraining(state, 'rifle_elite', faction, 1);
-    } else if (roll < 0.88 && canAffordUnitFull(res, curDollars, 'rifle_diamond', state.mode)) {
+    } else if (roll < 0.89 && canAffordUnitFull(res, curDollars, 'rifle_diamond', state.mode)) {
       queueUnitTraining(state, 'rifle_diamond', faction, trainBurst);
     } else if (canAffordUnitFull(res, curDollars, 'rifle_square', state.mode)) {
       queueUnitTraining(state, 'rifle_square', faction, trainBurst);
@@ -2680,7 +2983,9 @@ function updateSingleRivalAi(
         : primaryTarget;
 
     const flankers = effectiveSquad.filter((u) => u.role === 'flanker' || u.kind === 'rifle_scout');
-    const spearhead = effectiveSquad.filter((u) => u.kind === 'tank' || u.kind === 'rifle_elite');
+    const spearhead = effectiveSquad.filter(
+      (u) => u.kind === 'tank' || u.kind === 'rifle_elite' || u.kind === 'flag_bearer'
+    );
     const skirmishers = effectiveSquad.filter((u) => !flankers.includes(u) && !spearhead.includes(u));
 
     if (skirmishers.length > 0) {
@@ -2795,8 +3100,9 @@ export function stepSimulation(
     }
   }
 
-  // 2. Economy & Rations
+  // 2. Economy & Rations + Automated Buy/Sell Market Contracts
   updateResourceEconomy(state, dt);
+  processAutoTradeContracts(state);
 
   // 3. Barracks Training Queue (fair unified training rate governed solely by ration efficiency)
   const completedQueueIds = new Set<string>();
