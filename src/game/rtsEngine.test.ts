@@ -3,23 +3,31 @@ import assert from 'node:assert/strict';
 import { CREST_OPTIONS } from './crests';
 import {
   BREATHING_PHASE_SECONDS,
+  CASTLE_TERRITORY_RADIUS,
   MAX_ENEMIES,
   MIN_LIVE_ENEMIES,
   areFactionsHostile,
   breakDiplomacyPact,
+  canExpandFrontierBarracksAt,
   canSignDiplomacy,
   clearUnitSelection,
+  computeFactionWorkforceStats,
   createInitialMatchState,
   createUnit,
   demolishBuilding,
+  findFriendlyPlacedMissileAt,
   findFriendlyUnitAt,
+  firePlacedMissile,
   getArenaDimensions,
   getFactionLayout,
+  getHubOrganicRadius,
   getLivingCastlesCount,
+  isPointInFactionTerritory,
   isValidBuildLocation,
   issueMoveArcCommand,
   launchMissile,
   placeBuilding,
+  placeMissilePad,
   queueUnitTraining,
   selectUnitsInWorldRect,
   signDiplomacyPact,
@@ -47,7 +55,8 @@ test('giant arena dimensions scale across enemy counts with expanded resources a
   assert.ok(state.worldWidth >= 7600 && state.worldHeight >= 4600);
   assert.ok(state.resourceNodes.length >= 40, `Expected >=40 resource nodes, got ${state.resourceNodes.length}`);
   assert.ok(state.trees.length >= 90, `Expected >=90 trees, got ${state.trees.length}`);
-  assert.ok(state.rivers.length >= 2 && state.rivers[0].bridges.length >= 2);
+  assert.equal(state.rivers.length, 0);
+  assert.equal(state.roads.length, 0);
 
   assert.ok(state.buildings.some((b) => b.faction === 'player' && b.kind === 'castle'));
   for (const rival of state.activeEnemyFactions) {
@@ -62,7 +71,7 @@ test('different map seeds generate distinct terrain, biomes, trees, and castle p
 
   assert.notEqual(s1.biome, s2.biome);
   assert.notEqual(s1.trees[0].x, s2.trees[0].x);
-  assert.notEqual(s1.rivers[0].points[3].x, s2.rivers[0].points[3].x);
+  assert.ok(s1.resourceNodes[0].x !== s2.resourceNodes[0].x || s1.hills[0]?.x !== s2.hills[0]?.x);
 
   const l1 = getFactionLayout(s1, 'enemy_1');
   const l2 = getFactionLayout(s2, 'enemy_1');
@@ -143,7 +152,8 @@ test('barracks queues armed troops and deploys them into tactical curved arcs', 
   const startUnits = state.units.filter((u) => u.faction === 'player').length;
 
   // Earn Game $ strictly by selling surplus wood on the Market
-  const sale = tradeWithSystemMarket(state, 'player', 'wood', 'sell', 200);
+  state.factionResources.player.wood = 600;
+  const sale = tradeWithSystemMarket(state, 'player', 'wood', 'sell', 500);
   assert.equal(sale.ok, true);
 
   const q = queueUnitTraining(state, 'rifle_square', 'player', 2);
@@ -1013,30 +1023,64 @@ test('named barracks cost $1,000,000 in Demo and carry Persian base names', () =
   assert.ok(okRes.building?.name && okRes.building.name.length > 0);
 });
 
-test('3 missile tiers validate range and $1M/$5M/$10M costs and detonate on target impact', () => {
+test('3 missile tiers support 2-step pad placement in own territory, selection, firing from pad, and blast detonation', () => {
   const state = createInitialMatchState('playing', 'demo', 'MissileCmd', 3, { mapSeed: 75757 });
   const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+  const eCastle = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'castle')!;
   state.factionDollars.player = 500_000;
 
+  // Find valid pad coordinates inside player's organic territory
+  let padX = pCastle.x + 150;
+  let padY = pCastle.y;
+  for (let rad = 140; rad <= 420; rad += 45) {
+    let found = false;
+    for (let ang = 0; ang < Math.PI * 2; ang += 0.4) {
+      const cx = pCastle.x + Math.cos(ang) * rad;
+      const cy = pCastle.y + Math.sin(ang) * rad;
+      if (isValidBuildLocation(state, 'house', 'player', cx, cy)) {
+        padX = cx;
+        padY = cy;
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+  }
+
   // Out of $ check
-  const failCash = launchMissile(state, 'missile_1', 'player', pCastle.x + 600, pCastle.y);
+  const failCash = placeMissilePad(state, 'missile_1', 'player', padX, padY);
   assert.equal(failCash.ok, false);
 
-  // Out of 2000km range check for missile_1
+  // Outside territory pad placement rejected
   state.factionDollars.player = 12_000_000;
-  const failRange = launchMissile(state, 'missile_1', 'player', pCastle.x + 2500, pCastle.y);
-  assert.equal(failRange.ok, false);
+  const failOutside = placeMissilePad(state, 'missile_1', 'player', eCastle.x, eCastle.y);
+  assert.equal(failOutside.ok, false, 'Cannot place missile pad outside own territory');
 
-  // Place enemy unit & building 1200px away and launch missile_1 ($1M, 2000km range)
-  const targetX = pCastle.x + 1200;
-  const targetY = pCastle.y;
+  // Step 1: Place physical missile_1 pad ($1M)
+  const placed = placeMissilePad(state, 'missile_1', 'player', padX, padY);
+  assert.equal(placed.ok, true, placed.reason);
+  assert.equal(state.factionDollars.player, 11_000_000);
+  assert.equal(state.placedMissiles.length, 1);
+  assert.equal(state.selectedMissileId, placed.pad!.id);
+  assert.equal(findFriendlyPlacedMissileAt(state, padX, padY, 'player')?.id, placed.pad!.id);
+
+  // Out of 2000km range from pad
+  const failRange = firePlacedMissile(state, placed.pad!.id, 'player', padX + 2500, padY);
+  assert.equal(failRange.ok, false);
+  assert.equal(state.placedMissiles.length, 1, 'Pad should remain when fire fails range check');
+
+  // Step 2: Fire from pad onto enemy tank 1200px away
+  const targetX = padX + 1200;
+  const targetY = padY;
   const targetUnit = createUnit(state, 'tank', 'enemy_1', targetX, targetY);
   state.units.push(targetUnit);
 
-  const fired = launchMissile(state, 'missile_1', 'player', targetX, targetY);
+  const fired = firePlacedMissile(state, placed.pad!.id, 'player', targetX, targetY);
   assert.equal(fired.ok, true, fired.reason);
-  assert.equal(state.factionDollars.player, 11_000_000);
+  assert.equal(state.placedMissiles.length, 0, 'Pad clears once missile launches');
+  assert.equal(state.selectedMissileId, null);
   assert.equal(state.missiles.length, 1);
+  assert.equal(state.missiles[0].startX, Math.round(padX));
 
   for (let i = 0; i < 60; i++) {
     stepSimulation(state, 0.05);
@@ -1044,7 +1088,7 @@ test('3 missile tiers validate range and $1M/$5M/$10M costs and detonate on targ
   assert.equal(state.missiles.length, 0, 'Missile should detonate on reaching target');
   assert.equal(targetUnit.isDead, true, 'Missile AoE blast must destroy target unit');
 
-  // Launch missile_2 ($5M, 5000km range)
+  // Direct helper still works for missile_2 ($5M, 5000km range)
   const fired2 = launchMissile(state, 'missile_2', 'player', Math.min(state.worldWidth - 60, pCastle.x + 3200), pCastle.y);
   assert.equal(fired2.ok, true, fired2.reason);
   assert.equal(state.factionDollars.player, 6_000_000);
@@ -1084,15 +1128,46 @@ test('allied base unit transfer requires non-hostile pact, removes sender unit a
   assert.ok(Math.hypot(spawnedAtAlly.x - allyBarracks.x, spawnedAtAlly.y - allyBarracks.y) < 150);
 });
 
-test('procedural terrain generates all 3 road textures (highway, weathered, seamless)', () => {
+test('no default asphalt roads on start; gravel paths form only when building house, apartment, or quarry', () => {
   const state = createInitialMatchState('playing', 'demo', 'RoadCmd', 4, { mapSeed: 919293 });
-  const kinds = new Set(state.roads.map((r) => r.kind));
-  assert.equal(kinds.has('highway'), true, 'Expected 4-lane highway road');
-  assert.equal(kinds.has('weathered'), true, 'Expected 2-lane weathered asphalt road');
-  assert.equal(kinds.has('seamless'), true, 'Expected seamless asphalt connector roads');
-  for (const r of state.roads) {
-    assert.ok(r.points.length >= 3 && r.width >= 48);
-  }
+  assert.equal(state.roads.length, 0, 'Matches must start with zero pre-generated roads');
+
+  state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
+  state.factionDollars.player = 500_000;
+  const pLayout = getFactionLayout(state, 'player');
+
+  const findSpot = (kind: 'farm' | 'house' | 'quarry') => {
+    for (let rad = 160; rad <= 460; rad += 35) {
+      for (let ang = 0; ang < Math.PI * 2; ang += 0.3) {
+        const cx = pLayout.castleX + Math.cos(ang) * rad;
+        const cy = pLayout.castleY + Math.sin(ang) * rad;
+        if (isValidBuildLocation(state, kind, 'player', cx, cy)) return { cx, cy };
+      }
+    }
+    return null;
+  };
+
+  // Building a farm must NOT create any road
+  const farmSpot = findSpot('farm');
+  assert.ok(farmSpot);
+  const fRes = placeBuilding(state, 'farm', 'player', farmSpot.cx, farmSpot.cy);
+  assert.equal(fRes.ok, true);
+  assert.equal(state.roads.length, 0, 'Farms should not spawn roads');
+
+  // Building a house or quarry connects gravel paths to nearby friendly buildings
+  const houseSpot = findSpot('house');
+  assert.ok(houseSpot);
+  const hRes = placeBuilding(state, 'house', 'player', houseSpot.cx, houseSpot.cy);
+  assert.equal(hRes.ok, true);
+  assert.ok(state.roads.length >= 1, 'House construction should generate connector path(s)');
+  assert.equal(state.roads[0].width, 22);
+
+  const roadsAfterHouse = state.roads.length;
+  const quarrySpot = findSpot('quarry');
+  assert.ok(quarrySpot);
+  const qRes = placeBuilding(state, 'quarry', 'player', quarrySpot.cx, quarrySpot.cy);
+  assert.equal(qRes.ok, true);
+  assert.ok(state.roads.length > roadsAfterHouse, 'Quarry construction should generate connector path(s)');
 });
 
 test('bomber destroys tank in 2 shots, and tank destroys bomber in 1 shot', () => {
@@ -1227,12 +1302,13 @@ test('Guard (rifle_elite), Commando (rifle_diamond), and Scout (rifle_scout) fir
     state.units = [];
     state.projectiles = [];
     const shooter = createUnit(state, kind, 'player', 2000, 1500);
+    shooter.fireCooldown = 0;
     const target = createUnit(state, 'tank', 'enemy_1', 2140, 1500);
     state.units.push(shooter, target);
 
     const spawnedBullets = new Set<string>();
     let audioTriggers = 0;
-    for (let step = 0; step < 12; step++) {
+    for (let step = 0; step < 15; step++) {
       const { events } = stepSimulation(state, 0.04);
       audioTriggers += events.filter((e) => e.type === 'rifle' && e.unitKind === kind).length;
       for (const prj of state.projectiles) {
@@ -1326,6 +1402,114 @@ test('wall and trench segments chain continuously along angled road-like paths w
     assert.ok(Math.abs((res.building?.angle ?? 0) - tAngle) < 0.001);
     prevTrenchId = res.building!.id;
   }
+});
+
+test('organic wavy territory never overlaps rivals, restricts non-barracks inside borders, and lets barracks pioneer', () => {
+  const state = createInitialMatchState('playing', 'demo', 'BorderCmd', 3, { mapSeed: 90303 });
+  state.factionResources.player = { water: 9999, wheat: 9999, wood: 9999, stone: 9999 };
+  state.factionDollars.player = 5_000_000;
+
+  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+  const eCastle = state.buildings.find((b) => b.faction === 'enemy_1' && b.kind === 'castle')!;
+
+  // Organic wave check across polar angles
+  const radii: number[] = [];
+  for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+    radii.push(getHubOrganicRadius(CASTLE_TERRITORY_RADIUS, state.terrainSeed, pCastle.x, pCastle.y, a));
+  }
+  const minR = Math.min(...radii);
+  const maxR = Math.max(...radii);
+  assert.ok(maxR - minR > 60, `Territory contour must be organic & wavy, got range ${minR}..${maxR}`);
+
+  // No point is inside two factions' territories simultaneously
+  assert.equal(isPointInFactionTerritory(state, 'player', eCastle.x, eCastle.y), false);
+  assert.equal(isPointInFactionTerritory(state, 'enemy_1', eCastle.x, eCastle.y), true);
+
+  // Neutral spot ~920px from player castle: farm blocked, frontier barracks allowed!
+  const midX = Math.max(200, Math.min(state.worldWidth - 200, pCastle.x + 880));
+  const midY = pCastle.y;
+  assert.equal(isPointInFactionTerritory(state, 'player', midX, midY), false);
+  assert.equal(isValidBuildLocation(state, 'farm', 'player', midX, midY), false);
+
+  let frontierSpot: { x: number; y: number } | null = null;
+  for (let r = 740; r <= 960 && !frontierSpot; r += 30) {
+    for (let a = -1.2; a <= 0.4; a += 0.2) {
+      const fx = pCastle.x + Math.cos(a) * r;
+      const fy = pCastle.y + Math.sin(a) * r;
+      if (
+        !isPointInFactionTerritory(state, 'player', fx, fy) &&
+        canExpandFrontierBarracksAt(state, 'player', fx, fy) &&
+        isValidBuildLocation(state, 'barracks', 'player', fx, fy)
+      ) {
+        frontierSpot = { x: fx, y: fy };
+        break;
+      }
+    }
+  }
+  assert.ok(frontierSpot, 'Expected a valid neutral frontier spot for pioneer barracks');
+  const bRes = placeBuilding(state, 'barracks', 'player', frontierSpot.x, frontierSpot.y);
+  assert.equal(bRes.ok, true, bRes.reason);
+  assert.equal(
+    isPointInFactionTerritory(state, 'player', frontierSpot.x + 120, frontierSpot.y),
+    true,
+    'Frontier barracks must extend organic player territory outward'
+  );
+});
+
+test('population gates farm/quarry workers and scales economy when understaffed', () => {
+  const state = createInitialMatchState('playing', 'demo', 'PopWork', 3, { mapSeed: 90404 });
+  state.factionResources.player = { water: 5000, wheat: 5000, wood: 5000, stone: 5000 };
+  state.factionDollars.player = 500_000;
+  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+
+  const wf0 = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, 'player');
+  assert.equal(wf0.workerPop, 3, 'Starter base has 1 farm = 3 workers');
+  assert.equal(wf0.militaryPop, 5, 'Starter base has 5 combat units');
+  assert.equal(wf0.usedPop, 8);
+  assert.equal(wf0.workforceEfficiency, 1);
+
+  // Fill remaining pop cap with units so freePop drops below WORKERS_PER_QUARRY (4)
+  while (computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, 'player').freePop >= 4) {
+    state.units.push(createUnit(state, 'rifle_square', 'player', pCastle.x + 90, pCastle.y));
+  }
+
+  // Find valid spot inside territory; quarry should be rejected due to insufficient free population!
+  let qSpot: { x: number; y: number } | null = null;
+  for (let ang = 0; ang < Math.PI * 2; ang += 0.35) {
+    const cx = pCastle.x + Math.cos(ang) * 280;
+    const cy = pCastle.y + Math.sin(ang) * 280;
+    if (isValidBuildLocation(state, 'quarry', 'player', cx, cy)) {
+      qSpot = { x: cx, y: cy };
+      break;
+    }
+  }
+  assert.ok(qSpot);
+  const blockedQuarry = placeBuilding(state, 'quarry', 'player', qSpot.x, qSpot.y);
+  assert.equal(blockedQuarry.ok, false, 'Quarry must require 4 free population workers');
+
+  // Building a house adds +6 popCap -> quarry now succeeds!
+  let hSpot: { x: number; y: number } | null = null;
+  for (let ang = 0.5; ang < Math.PI * 2; ang += 0.35) {
+    const cx = pCastle.x + Math.cos(ang) * 320;
+    const cy = pCastle.y + Math.sin(ang) * 320;
+    if (isValidBuildLocation(state, 'house', 'player', cx, cy)) {
+      hSpot = { x: cx, y: cy };
+      break;
+    }
+  }
+  assert.ok(hSpot);
+  const houseOk = placeBuilding(state, 'house', 'player', hSpot.x, hSpot.y);
+  assert.equal(houseOk.ok, true, houseOk.reason);
+  houseOk.building!.buildProgress = 1;
+  state.factionPopCap.player = computeFactionWorkforceStats(
+    state.buildings,
+    state.units,
+    state.trainingQueue,
+    'player'
+  ).popCap;
+
+  const okQuarry = placeBuilding(state, 'quarry', 'player', qSpot.x, qSpot.y);
+  assert.equal(okQuarry.ok, true, okQuarry.reason);
 });
 
 

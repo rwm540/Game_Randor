@@ -9,6 +9,8 @@ import {
   LIVE_UNIT_DOLLAR_COSTS,
   MIN_COIN_PRICE_USD,
   MISSILE_BLUEPRINTS,
+  WORKERS_PER_FARM,
+  WORKERS_PER_QUARRY,
   applyCoinPurchase,
   calculateNextCoinPrice,
   calculateUsdCost,
@@ -139,11 +141,14 @@ test('building dollar costs, 10x reduced resource prices, and missile blueprints
   assert.equal(BUILDING_BLUEPRINTS.trench.woodCost, 0);
   assert.ok(BUILDING_BLUEPRINTS.farm.woodCost > 0 && BUILDING_BLUEPRINTS.quarry.stoneCost > 0);
 
+  assert.equal(WORKERS_PER_FARM, 3);
+  assert.equal(WORKERS_PER_QUARRY, 4);
+
   const demoPrices = getSystemResourcePrices('demo', 0);
-  assert.ok(demoPrices.wood.sellPerUnit >= 80 && demoPrices.wood.sellPerUnit <= 140);
-  assert.ok(demoPrices.stone.buyPerUnit >= 120 && demoPrices.stone.buyPerUnit <= 180);
+  assert.ok(demoPrices.wood.sellPerUnit >= 6 && demoPrices.wood.sellPerUnit <= 13, `Got ${demoPrices.wood.sellPerUnit}`);
+  assert.ok(demoPrices.stone.buyPerUnit >= 11 && demoPrices.stone.buyPerUnit <= 19, `Got ${demoPrices.stone.buyPerUnit}`);
   const livePrices = getSystemResourcePrices('live', 0);
-  assert.ok(livePrices.wood.sellPerUnit > 0.01 && livePrices.wood.sellPerUnit < 0.06);
+  assert.ok(livePrices.wood.sellPerUnit >= 0.002 && livePrices.wood.sellPerUnit <= 0.008, `Got ${livePrices.wood.sellPerUnit}`);
 
   assert.equal(MISSILE_BLUEPRINTS.missile_1.costDollars, 1_000_000);
   assert.equal(MISSILE_BLUEPRINTS.missile_1.rangeKm, 2000);

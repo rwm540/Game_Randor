@@ -282,11 +282,14 @@ export default function App() {
     const handleUnlock = () => {
       gameAudio.unlockFromGesture();
     };
-    window.addEventListener('pointerdown', handleUnlock, { passive: true });
-    window.addEventListener('keydown', handleUnlock, { passive: true });
+    const events = ['pointerdown', 'mousedown', 'touchstart', 'click', 'keydown', 'wheel'] as const;
+    for (const ev of events) {
+      document.addEventListener(ev, handleUnlock, { capture: true, passive: true });
+    }
     return () => {
-      window.removeEventListener('pointerdown', handleUnlock);
-      window.removeEventListener('keydown', handleUnlock);
+      for (const ev of events) {
+        document.removeEventListener(ev, handleUnlock, { capture: true });
+      }
     };
   }, []);
 
@@ -577,6 +580,7 @@ export default function App() {
       matchRef.current.activeBuildMode = kind;
       if (kind) {
         matchRef.current.activeMissileKind = null;
+        matchRef.current.selectedMissileId = null;
         setTouchTool('command');
       }
       syncHudNow();
@@ -587,6 +591,7 @@ export default function App() {
   const handleSelectMissileKind = useCallback(
     (kind: MissileKind | null) => {
       matchRef.current.activeMissileKind = kind;
+      matchRef.current.selectedMissileId = null;
       if (kind) {
         matchRef.current.activeBuildMode = null;
         setTouchTool('command');
@@ -954,6 +959,12 @@ export default function App() {
         }}
         onLaunchMissileCmd={(kind, x, y) => {
           mpClientRef.current?.send({ type: 'cmd:missile', kind, x, y });
+        }}
+        onPlaceMissileCmd={(kind, x, y) => {
+          mpClientRef.current?.send({ type: 'cmd:place_missile', kind, x, y });
+        }}
+        onFireMissileCmd={(padId, x, y) => {
+          mpClientRef.current?.send({ type: 'cmd:fire_missile', padId, x, y });
         }}
         onTransferUnitsCmd={(unitIds, targetBuildingId) => {
           mpClientRef.current?.send({ type: 'cmd:transfer', unitIds, targetBuildingId });

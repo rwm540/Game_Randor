@@ -134,6 +134,17 @@ export type BuildingKind =
 
 export type MissileKind = 'missile_1' | 'missile_2' | 'missile_3';
 
+export interface PlacedMissile {
+  id: string;
+  kind: MissileKind;
+  faction: Faction;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+}
+
 export interface ActiveMissile {
   id: string;
   kind: MissileKind;
@@ -399,10 +410,12 @@ export interface RtsMatchState {
   resourceNodes: ResourceNode[];
   projectiles: Projectile[];
   missiles: ActiveMissile[];
+  placedMissiles: PlacedMissile[];
   tacticalArcs: TacticalArc[];
   trainingQueue: TrainingOrder[];
   selectedUnitIds: string[];
   selectedBuildingId: string | null;
+  selectedMissileId?: string | null;
   activeBuildMode: BuildingKind | null;
   activeMissileKind?: MissileKind | null;
   deployBatchSize: 1 | 3 | 5;

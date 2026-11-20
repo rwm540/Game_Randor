@@ -5,7 +5,6 @@ import {
   HillPatch,
   ResourceNode,
   ResourceNodeKind,
-  RiverBridge,
   RiverPath,
   RoadPath,
   TerrainBiome,
@@ -207,52 +206,6 @@ export function generateFactionLayouts(
   return layouts;
 }
 
-function buildRiver(
-  rng: () => number,
-  orientation: 'vertical' | 'horizontal' | 'diagonal',
-  worldW: number,
-  worldH: number
-): RiverPath {
-  const points: Array<{ x: number; y: number }> = [];
-  const steps = 9;
-  const offset = (rng() - 0.5) * 0.16;
-
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const wave = Math.sin(t * Math.PI * (1.8 + rng() * 1.1) + rng() * 0.6) * 0.065;
-    let x = worldW * 0.5;
-    let y = worldH * 0.5;
-    if (orientation === 'vertical') {
-      x = worldW * (0.5 + offset + wave);
-      y = worldH * (0.04 + t * 0.92);
-    } else if (orientation === 'horizontal') {
-      x = worldW * (0.04 + t * 0.92);
-      y = worldH * (0.5 + offset + wave);
-    } else {
-      x = worldW * (0.12 + t * 0.76 + wave * 0.7);
-      y = worldH * (0.86 - t * 0.72 + wave * 0.5);
-    }
-    points.push({ x: Math.round(x), y: Math.round(y) });
-  }
-
-  const bridges: RiverBridge[] = [2, 4, 6].map((idx) => {
-    const prev = points[Math.max(0, idx - 1)];
-    const next = points[Math.min(points.length - 1, idx + 1)];
-    return {
-      x: points[idx].x,
-      y: points[idx].y,
-      angle: Math.atan2(next.y - prev.y, next.x - prev.x) + Math.PI * 0.5,
-      width: 115,
-    };
-  });
-
-  return {
-    points,
-    width: 38 + Math.round(rng() * 14),
-    bridges,
-  };
-}
-
 function distPointToSegment(
   px: number,
   py: number,
@@ -290,104 +243,6 @@ export function isPointNearRoad(roads: RoadPath[], x: number, y: number, extraPa
   return false;
 }
 
-function generateProceduralRoads(
-  rng: () => number,
-  worldW: number,
-  worldH: number,
-  baseCenters: Array<{ x: number; y: number }>,
-  rivers: RiverPath[]
-): RoadPath[] {
-  const bridges = rivers.flatMap((r) => r.bridges);
-  const centralBridge =
-    bridges.length > 0
-      ? bridges.reduce((best, cur) =>
-          Math.hypot(cur.x - worldW * 0.5, cur.y - worldH * 0.5) <
-          Math.hypot(best.x - worldW * 0.5, best.y - worldH * 0.5)
-            ? cur
-            : best
-        )
-      : { x: worldW * 0.5, y: worldH * 0.5 };
-
-  const hubX = Math.round((worldW * 0.5 + centralBridge.x) * 0.5);
-  const hubY = Math.round((worldH * 0.5 + centralBridge.y) * 0.5);
-
-  const roads: RoadPath[] = [];
-
-  // 1. Primary 4-lane divided highway crossing the battlefield border-to-border through the central hub
-  const hwOffsetLeft = Math.round(worldH * (0.24 + rng() * 0.52));
-  const hwOffsetRight = Math.round(worldH * (0.24 + rng() * 0.52));
-  roads.push({
-    id: 'road_highway_main',
-    kind: 'highway',
-    width: 78,
-    points: [
-      { x: 14, y: hwOffsetLeft },
-      { x: Math.round(worldW * 0.28), y: Math.round((hwOffsetLeft + hubY) * 0.5 + (rng() - 0.5) * 140) },
-      { x: hubX, y: hubY },
-      { x: Math.round(worldW * 0.72), y: Math.round((hubY + hwOffsetRight) * 0.5 + (rng() - 0.5) * 140) },
-      { x: worldW - 14, y: hwOffsetRight },
-    ],
-  });
-
-  // 2. Weathered 2-lane arterial road running North <-> South border-to-border through the crossroads
-  const topX = Math.round(worldW * (0.28 + rng() * 0.44));
-  const botX = Math.round(worldW * (0.28 + rng() * 0.44));
-  roads.push({
-    id: 'road_weathered_ns',
-    kind: 'weathered',
-    width: 56,
-    points: [
-      { x: topX, y: 14 },
-      { x: Math.round((topX + hubX) * 0.5 + (rng() - 0.5) * 180), y: Math.round(worldH * 0.28) },
-      { x: hubX, y: hubY },
-      { x: Math.round((botX + hubX) * 0.5 + (rng() - 0.5) * 180), y: Math.round(worldH * 0.72) },
-      { x: botX, y: worldH - 14 },
-    ],
-  });
-
-  // 3. Seamless asphalt frontier spurs starting clear of each base plaza (~470px toward crossroads)
-  const makeFrontierPoint = (base: { x: number; y: number }) => {
-    const dx = hubX - base.x;
-    const dy = hubY - base.y;
-    const dist = Math.max(1, Math.hypot(dx, dy));
-    const offset = Math.min(dist * 0.42, 470);
-    return {
-      x: Math.round(base.x + (dx / dist) * offset),
-      y: Math.round(base.y + (dy / dist) * offset),
-    };
-  };
-
-  const pBase = baseCenters[0];
-  if (pBase) {
-    const fp = makeFrontierPoint(pBase);
-    roads.push({
-      id: 'road_seamless_frontier_a',
-      kind: 'seamless',
-      width: 50,
-      points: [
-        fp,
-        { x: Math.round((fp.x + hubX) * 0.5 + (rng() - 0.5) * 140), y: Math.round((fp.y + hubY) * 0.5 + (rng() - 0.5) * 110) },
-        { x: hubX, y: hubY },
-      ],
-    });
-  }
-
-  const oppositeBase = baseCenters[1] ?? { x: worldW - 400, y: 400 };
-  const oppFp = makeFrontierPoint(oppositeBase);
-  roads.push({
-    id: 'road_seamless_frontier_b',
-    kind: 'seamless',
-    width: 50,
-    points: [
-      { x: hubX, y: hubY },
-      { x: Math.round((oppFp.x + hubX) * 0.5 + (rng() - 0.5) * 140), y: Math.round((oppFp.y + hubY) * 0.5 + (rng() - 0.5) * 110) },
-      oppFp,
-    ],
-  });
-
-  return roads;
-}
-
 export function generateProceduralTerrain(params: {
   seed: number;
   worldW: number;
@@ -409,22 +264,9 @@ export function generateProceduralTerrain(params: {
   const isNearBase = (x: number, y: number, minDist: number) =>
     baseCenters.some((c) => Math.hypot(c.x - x, c.y - y) < minDist);
 
-  // 1. Procedural Rivers (changes layout every match)
-  const riverLayoutRoll = Math.floor(rng() * 3);
+  // Matches start cleanly with zero default roads, rivers, or bridges; village paths form dynamically between settlements
   const rivers: RiverPath[] = [];
-  if (riverLayoutRoll === 0) {
-    rivers.push(buildRiver(rng, 'vertical', worldW, worldH));
-    rivers.push(buildRiver(rng, 'horizontal', worldW, worldH));
-  } else if (riverLayoutRoll === 1) {
-    rivers.push(buildRiver(rng, 'diagonal', worldW, worldH));
-    rivers.push(buildRiver(rng, 'vertical', worldW, worldH));
-  } else {
-    rivers.push(buildRiver(rng, 'horizontal', worldW, worldH));
-    rivers.push(buildRiver(rng, 'diagonal', worldW, worldH));
-  }
-
-  // 1b. Procedural Asphalt Roads (3 distinct textures: highway, weathered, seamless)
-  const roads = generateProceduralRoads(rng, worldW, worldH, baseCenters, rivers);
+  const roads: RoadPath[] = [];
 
   // 2. Hills & Elevated Stone Plateaus
   const hills: HillPatch[] = [];
@@ -513,7 +355,6 @@ export function generateProceduralTerrain(params: {
       const tx = Math.round(Math.max(100, Math.min(worldW - 100, wn.x + Math.cos(ang) * dist)));
       const ty = Math.round(Math.max(100, Math.min(worldH - 100, wn.y + Math.sin(ang) * dist)));
       if (isNearBase(tx, ty, 380)) continue;
-      if (isPointNearRoad(roads, tx, ty, 24)) continue;
       if (trees.some((t) => Math.hypot(t.x - tx, t.y - ty) < 48)) continue;
       trees.push({
         id: `tree_${trees.length}`,
@@ -536,11 +377,6 @@ export function generateProceduralTerrain(params: {
     if (isNearBase(gx, gy, 390)) continue;
     const onNode = resourceNodes.some((n) => Math.hypot(n.x - gx, n.y - gy) < n.radius + 40);
     if (onNode) continue;
-    if (isPointNearRoad(roads, gx, gy, 24)) continue;
-    const nearRiver = rivers.some((r) =>
-      r.points.some((pt) => Math.hypot(pt.x - gx, pt.y - gy) < r.width + 24)
-    );
-    if (nearRiver) continue;
     if (trees.some((t) => Math.hypot(t.x - gx, t.y - gy) < 52)) continue;
 
     trees.push({

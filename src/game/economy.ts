@@ -16,6 +16,8 @@ export const MIN_COIN_PRICE_USD = 0.25;
 export const MAX_COIN_PRICE_USD = 0.5;
 export const MIN_LIVE_DEPOSIT_USD = 1;
 export const MAX_LIVE_DEPOSIT_USD = 1000;
+export const WORKERS_PER_FARM = 3;
+export const WORKERS_PER_QUARRY = 4;
 
 /**
  * Demo mode high-scale dollar pricing:
@@ -156,39 +158,39 @@ export function getSystemResourcePrices(
   if (mode === 'demo') {
     return {
       water: {
-        buyPerUnit: Math.round(92 * (1 + waveA)),
-        sellPerUnit: Math.round(70 * (1 + waveA)),
+        buyPerUnit: Math.max(1, Math.round(9 * (1 + waveA))),
+        sellPerUnit: Math.max(1, Math.round(7 * (1 + waveA))),
       },
       wheat: {
-        buyPerUnit: Math.round(98 * (1 - waveB)),
-        sellPerUnit: Math.round(76 * (1 - waveB)),
+        buyPerUnit: Math.max(1, Math.round(10 * (1 - waveB))),
+        sellPerUnit: Math.max(1, Math.round(8 * (1 - waveB))),
       },
       wood: {
-        buyPerUnit: Math.round(125 * (1 + waveB)),
-        sellPerUnit: Math.round(98 * (1 + waveB)),
+        buyPerUnit: Math.max(1, Math.round(12 * (1 + waveB))),
+        sellPerUnit: Math.max(1, Math.round(9 * (1 + waveB))),
       },
       stone: {
-        buyPerUnit: Math.round(150 * (1 - waveA)),
-        sellPerUnit: Math.round(120 * (1 - waveA)),
+        buyPerUnit: Math.max(1, Math.round(15 * (1 - waveA))),
+        sellPerUnit: Math.max(1, Math.round(11 * (1 - waveA))),
       },
     };
   }
   return {
     water: {
-      buyPerUnit: Number((0.028 * (1 + waveA)).toFixed(3)),
-      sellPerUnit: Number((0.02 * (1 + waveA)).toFixed(3)),
+      buyPerUnit: Number((0.004 * (1 + waveA)).toFixed(3)),
+      sellPerUnit: Number((0.003 * (1 + waveA)).toFixed(3)),
     },
     wheat: {
-      buyPerUnit: Number((0.032 * (1 - waveB)).toFixed(3)),
-      sellPerUnit: Number((0.024 * (1 - waveB)).toFixed(3)),
+      buyPerUnit: Number((0.005 * (1 - waveB)).toFixed(3)),
+      sellPerUnit: Number((0.004 * (1 - waveB)).toFixed(3)),
     },
     wood: {
-      buyPerUnit: Number((0.038 * (1 + waveB)).toFixed(3)),
-      sellPerUnit: Number((0.028 * (1 + waveB)).toFixed(3)),
+      buyPerUnit: Number((0.006 * (1 + waveB)).toFixed(3)),
+      sellPerUnit: Number((0.004 * (1 + waveB)).toFixed(3)),
     },
     stone: {
-      buyPerUnit: Number((0.046 * (1 - waveA)).toFixed(3)),
-      sellPerUnit: Number((0.034 * (1 - waveA)).toFixed(3)),
+      buyPerUnit: Number((0.007 * (1 - waveA)).toFixed(3)),
+      sellPerUnit: Number((0.005 * (1 - waveA)).toFixed(3)),
     },
   };
 }
@@ -279,7 +281,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'farm',
     labelFa: 'مزرعه گندم و چاه آب',
     labelEn: 'Wheat & Water Well',
-    roleHint: 'تولید غذا (آب و گندم) · بدون نیاز به دلار',
+    roleHint: 'تولید غذا · ۳ کارگر از جمعیت · بدون دلار',
     woodCost: 50,
     stoneCost: 25,
     maxHp: 280,
@@ -295,7 +297,7 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'quarry',
     labelFa: 'کارگاه چوب و سنگ',
     labelEn: 'Timber & Stone Yard',
-    roleHint: 'استخراج منابع طبیعی · بدون نیاز به دلار',
+    roleHint: 'استخراج چوب و سنگ · ۴ کارگر از جمعیت · بدون دلار',
     woodCost: 40,
     stoneCost: 40,
     maxHp: 340,

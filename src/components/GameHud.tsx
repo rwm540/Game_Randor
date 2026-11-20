@@ -357,9 +357,33 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <div className="flex items-center gap-1.5 text-[11px] sm:text-xs border-s border-[#24221C]/20 ps-2">
               <Users className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-              <span data-testid="hud-population" className="font-mono-num font-bold text-[#24221C]">
+              <span
+                data-testid="hud-population"
+                className="font-mono-num font-bold text-[#24221C]"
+                title={
+                  lang === 'fa'
+                    ? `نظامی: ${hud.militaryPop} · کارگر مزرعه/کارگاه: ${hud.workerPop} · بازده نیروی کار: ${hud.workforceEffPct}%`
+                    : `Army: ${hud.militaryPop} · Workers: ${hud.workerPop} · Efficiency: ${hud.workforceEffPct}%`
+                }
+              >
                 {dict.populationLabel}: {hud.popCount}/{hud.popCap}
               </span>
+              <span
+                data-testid="hud-workforce-breakdown"
+                className="hidden sm:inline font-mono-num text-[10px] text-[#57534E]"
+                dir="ltr"
+              >
+                ({hud.militaryPop}⚔+{hud.workerPop}⚒)
+              </span>
+              {hud.workforceEffPct < 100 && (
+                <span
+                  data-testid="hud-workforce-eff"
+                  className="font-mono-num text-[10px] font-bold text-[#B45309]"
+                  title={lang === 'fa' ? 'کمبود جمعیت کارگر' : 'Worker shortage'}
+                >
+                  ⚒{hud.workforceEffPct}%
+                </span>
+              )}
               <span
                 className={`font-mono-num font-bold ${
                   hud.rationPct >= 90 ? 'text-[#15803D]' : 'text-[#B91C1C]'
@@ -620,11 +644,17 @@ export const GameHud: React.FC<GameHudProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 text-[10px] sm:text-[11px] font-medium text-[#24221C]">
           <div className="flex flex-wrap items-center gap-1.5 max-w-full">
             <span className="bg-[#F9F7F2]/95 px-2 py-0.5 border border-[#24221C]/50 truncate max-w-full" style={{ borderRadius: '4px' }}>
-              {hud.activeMissileKind
-                ? `${MISSILE_BLUEPRINTS[hud.activeMissileKind].labelFa} (${MISSILE_BLUEPRINTS[hud.activeMissileKind].rangeKm} ${dict.kmLabel}) → Click / Tap map`
-                : hud.activeBuildMode
-                  ? `${getBuildingShortLabel(hud.activeBuildMode)} → Click / Tap map`
-                  : hud.eventMessage}
+              {hud.selectedMissileKind
+                ? lang === 'fa'
+                  ? `${MISSILE_BLUEPRINTS[hud.selectedMissileKind].labelFa} مستقر و آماده شلیک (${MISSILE_BLUEPRINTS[hud.selectedMissileKind].rangeKm} ${dict.kmLabel}) → روی هدف کلیک کنید`
+                  : `${MISSILE_BLUEPRINTS[hud.selectedMissileKind].labelFa} armed (${MISSILE_BLUEPRINTS[hud.selectedMissileKind].rangeKm} ${dict.kmLabel}) → Click target`
+                : hud.activeMissileKind
+                  ? lang === 'fa'
+                    ? `${MISSILE_BLUEPRINTS[hud.activeMissileKind].labelFa} → محل استقرار داخل قلمرو را انتخاب کنید`
+                    : `${MISSILE_BLUEPRINTS[hud.activeMissileKind].labelFa} → Place pad inside territory`
+                  : hud.activeBuildMode
+                    ? `${getBuildingShortLabel(hud.activeBuildMode)} → Click / Tap map`
+                    : hud.eventMessage}
             </span>
             {hud.activeBuildMode && (
               <button
@@ -637,9 +667,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <span>{dict.cancelBuild}</span>
               </button>
             )}
-            {hud.activeMissileKind && (
+            {(hud.activeMissileKind || hud.selectedMissileId) && (
               <button
                 type="button"
+                data-testid="hud-cancel-missile-btn"
                 onClick={() => onSelectMissileKind(null)}
                 className="pointer-events-auto px-2 py-0.5 bg-[#FEE2E2] hover:bg-[#FECACA] text-[#991B1B] border border-[#B91C1C] font-bold flex items-center gap-1 cursor-pointer shrink-0"
                 style={{ borderRadius: '4px' }}
@@ -1069,13 +1100,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span className="text-[9.5px] font-bold whitespace-nowrap">{getBuildingShortLabel(kind)}</span>
                     <span className="text-[7.5px] font-mono-num whitespace-nowrap flex items-center gap-0.5" dir="ltr">
                       {usdCost === 0 ? (
-                        <span className="font-bold text-[#15803D]">{bp.woodCost}/{bp.stoneCost}</span>
+                        <span className={`font-bold ${active ? 'text-[#A7F3D0]' : 'text-[#15803D]'}`}>{bp.woodCost}/{bp.stoneCost}</span>
                       ) : bp.woodCost === 0 && bp.stoneCost === 0 ? (
-                        <span className="font-bold text-[#92400E]">{formatCompactUsd(usdCost)}</span>
+                        <span className={`font-bold ${active ? 'text-[#FDE68A]' : 'text-[#92400E]'}`}>{formatCompactUsd(usdCost)}</span>
                       ) : (
                         <>
-                          <span className="font-bold text-[#92400E]">{formatCompactUsd(usdCost)}</span>
-                          <span className="opacity-70">·{bp.woodCost}/{bp.stoneCost}</span>
+                          <span className={`font-bold ${active ? 'text-[#FDE68A]' : 'text-[#92400E]'}`}>{formatCompactUsd(usdCost)}</span>
+                          <span className="opacity-75">·{bp.woodCost}/{bp.stoneCost}</span>
                         </>
                       )}
                     </span>

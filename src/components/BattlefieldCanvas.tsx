@@ -2,18 +2,25 @@ import React, { useEffect, useRef } from 'react';
 import { BUILDING_BLUEPRINTS, MISSILE_BLUEPRINTS } from '../game/economy';
 import {
   FACTION_META,
+  TERRITORY_NEUTRAL_GAP,
   areFactionsHostile,
   clearUnitSelection,
+  computeFactionWorkforceStats,
   countFactionUnits,
   demolishBuilding,
+  findFriendlyPlacedMissileAt,
   findFriendlyUnitAt,
+  firePlacedMissile,
   getActivePactBetween,
+  getBestEnemyTerritoryMargin,
   getFactionColor,
   getFactionLayout,
+  getFactionTerritoryMargin,
   isValidBuildLocation,
+  isValidMissilePadLocation,
   issueMoveArcCommand,
-  launchMissile,
   placeBuilding,
+  placeMissilePad,
   selectUnitsInWorldRect,
   stepSimulation,
   transferUnitsToAlliedBase,
@@ -22,6 +29,7 @@ import { getResourceLabel, t } from '../i18n/translations';
 import { CrestAtlas, SpriteAtlas, SpriteKey } from '../game/sprites';
 import { BIOME_PALETTES } from '../game/terrain';
 import { gameAudio } from '../game/audio';
+import { isWorldPointInCameraAudioZone } from '../game/audioCatalog';
 import {
   ActiveMissile,
   Building,
@@ -38,6 +46,7 @@ import {
   LanguageCode,
   MissileKind,
   Particle,
+  PlacedMissile,
   RoadPath,
   RtsMatchState,
   TensionPhase,
@@ -68,6 +77,9 @@ export interface HudSnapshot {
   gameDollars: number;
   popCount: number;
   popCap: number;
+  workerPop: number;
+  militaryPop: number;
+  workforceEffPct: number;
   rationPct: number;
   selectedUnitCount: number;
   selectedBuildingId: string | null;
@@ -79,6 +91,9 @@ export interface HudSnapshot {
   selectedBarracksQueueCount: number;
   activeBuildMode: BuildingKind | null;
   activeMissileKind: MissileKind | null;
+  selectedMissileId: string | null;
+  selectedMissileKind: MissileKind | null;
+  placedMissileCount: number;
   castleX: number;
   castleY: number;
   alliedBarracks: Array<{ id: string; faction: Faction; name: string; ownerLabel: string }>;
@@ -125,6 +140,8 @@ interface BattlefieldCanvasProps {
   onSetRallyCmd?: (buildingId: string, x: number, y: number) => void;
   onDemolishBuildingCmd?: (buildingId: string) => void;
   onLaunchMissileCmd?: (kind: MissileKind, x: number, y: number) => void;
+  onPlaceMissileCmd?: (kind: MissileKind, x: number, y: number) => void;
+  onFireMissileCmd?: (padId: string, x: number, y: number) => void;
   onTransferUnitsCmd?: (unitIds: string[], targetBuildingId: string) => void;
   cameraRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>;
 }
@@ -183,6 +200,15 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
       ownerLabel: state.factionNames?.[b.faction] || FACTION_META[b.faction].labelFa,
     }));
   const pRes = state.factionResources[myFaction] ?? { water: 0, wheat: 0, wood: 0, stone: 0 };
+  const wf = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, myFaction);
+  const selectedPad = state.selectedMissileId
+    ? (state.placedMissiles ?? []).find(
+        (pm) => pm.id === state.selectedMissileId && pm.faction === myFaction && pm.hp > 0
+      )
+    : undefined;
+  const placedMissileCount = (state.placedMissiles ?? []).filter(
+    (pm) => pm.faction === myFaction && pm.hp > 0
+  ).length;
   return {
     mode: state.mode,
     demoPlayerName: state.factionNames?.[myFaction] || state.demoPlayerName,
@@ -202,8 +228,11 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     wood: Math.round(pRes.wood),
     stone: Math.round(pRes.stone),
     gameDollars: Math.round((state.factionDollars?.[myFaction] ?? 0) * 100) / 100,
-    popCount: countFactionUnits(state.units, myFaction),
-    popCap: state.factionPopCap[myFaction] ?? 20,
+    popCount: wf.usedPop,
+    popCap: wf.popCap,
+    workerPop: wf.workerPop,
+    militaryPop: wf.militaryPop,
+    workforceEffPct: Math.round(wf.workforceEfficiency * 100),
     rationPct: Math.round((state.factionRationEfficiency[myFaction] ?? 1) * 100),
     selectedUnitCount: state.selectedUnitIds.length,
     selectedBuildingId: selBuilding ? selBuilding.id : null,
@@ -219,6 +248,9 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     selectedBarracksQueueCount,
     activeBuildMode: state.activeBuildMode,
     activeMissileKind: state.activeMissileKind ?? null,
+    selectedMissileId: selectedPad?.id ?? null,
+    selectedMissileKind: selectedPad?.kind ?? null,
+    placedMissileCount,
     castleX: pCastle?.x ?? pLayout.castleX,
     castleY: pCastle?.y ?? pLayout.castleY,
     alliedBarracks,
@@ -282,6 +314,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   onSetRallyCmd,
   onDemolishBuildingCmd,
   onLaunchMissileCmd,
+  onPlaceMissileCmd,
+  onFireMissileCmd,
   onTransferUnitsCmd,
   cameraRef,
 }) => {
@@ -303,6 +337,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onSetRallyCmd,
     onDemolishBuildingCmd,
     onLaunchMissileCmd,
+    onPlaceMissileCmd,
+    onFireMissileCmd,
     onTransferUnitsCmd,
   });
   callbacksRef.current = {
@@ -316,6 +352,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onSetRallyCmd,
     onDemolishBuildingCmd,
     onLaunchMissileCmd,
+    onPlaceMissileCmd,
+    onFireMissileCmd,
     onTransferUnitsCmd,
   };
 
@@ -500,20 +538,57 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       if (state.activeMissileKind) {
         const mKind = state.activeMissileKind;
-        if (state.roomCode && callbacksRef.current.onLaunchMissileCmd) {
-          callbacksRef.current.onLaunchMissileCmd(mKind, wx, wy);
+        if (state.roomCode && callbacksRef.current.onPlaceMissileCmd) {
+          callbacksRef.current.onPlaceMissileCmd(mKind, wx, wy);
           state.activeMissileKind = null;
+          gameAudio.playBuild();
+          spawnPopup(popups, wx, wy, '🎯', '#B91C1C');
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
+        const padRes = placeMissilePad(state, mKind, myFaction, wx, wy);
+        if (padRes.ok) {
+          gameAudio.playBuild();
+          spawnPopup(popups, wx, wy, '🎯', '#B91C1C');
+        } else if (padRes.reason) {
+          state.lastEventMessage = padRes.reason;
+          state.lastEventCounter += 1;
+        }
+        callbacksRef.current.onHudSync(buildHudSnapshot(state));
+        return;
+      }
+
+      if (state.selectedMissileId) {
+        const clickedPad = findFriendlyPlacedMissileAt(state, wx, wy, myFaction, 34);
+        if (clickedPad) {
+          if (clickedPad.id !== state.selectedMissileId) {
+            state.selectedMissileId = clickedPad.id;
+            state.selectedUnitIds = [];
+            state.selectedBuildingId = null;
+          } else {
+            state.lastEventMessage =
+              langRef.current === 'fa'
+                ? 'موشک آماده شلیک است؛ روی هدف کلیک کنید.'
+                : 'Missile armed — click target.';
+            state.lastEventCounter += 1;
+          }
+          callbacksRef.current.onHudSync(buildHudSnapshot(state));
+          return;
+        }
+        if (state.roomCode && callbacksRef.current.onFireMissileCmd) {
+          callbacksRef.current.onFireMissileCmd(state.selectedMissileId, wx, wy);
+          state.selectedMissileId = null;
           gameAudio.playMissileLaunch();
           spawnPopup(popups, wx, wy, '🚀', '#B91C1C');
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
         }
-        const mRes = launchMissile(state, mKind, myFaction, wx, wy);
-        if (mRes.ok) {
+        const fireRes = firePlacedMissile(state, state.selectedMissileId, myFaction, wx, wy);
+        if (fireRes.ok) {
           gameAudio.playMissileLaunch();
           spawnPopup(popups, wx, wy, '🚀', '#B91C1C');
-        } else if (mRes.reason) {
-          state.lastEventMessage = mRes.reason;
+        } else if (fireRes.reason) {
+          state.lastEventMessage = fireRes.reason;
           state.lastEventCounter += 1;
         }
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
@@ -548,6 +623,20 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           state.lastEventMessage = result.reason;
           state.lastEventCounter += 1;
         }
+        callbacksRef.current.onHudSync(buildHudSnapshot(state));
+        return;
+      }
+
+      const clickedPad = findFriendlyPlacedMissileAt(state, wx, wy, myFaction, 34);
+      if (clickedPad) {
+        state.selectedMissileId = clickedPad.id;
+        state.selectedUnitIds = [];
+        state.selectedBuildingId = null;
+        state.lastEventMessage =
+          langRef.current === 'fa'
+            ? `${MISSILE_BLUEPRINTS[clickedPad.kind].labelFa} انتخاب شد — روی هدف کلیک کنید.`
+            : `${MISSILE_BLUEPRINTS[clickedPad.kind].labelFa} selected — click target.`;
+        state.lastEventCounter += 1;
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
         return;
       }
@@ -635,8 +724,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       if (e.button === 2) {
         pointerState.isDraggingMarquee = false;
         pointerState.isDragBuilding = false;
-        if (state.activeMissileKind) {
+        if (state.activeMissileKind || state.selectedMissileId) {
           state.activeMissileKind = null;
+          state.selectedMissileId = null;
           spawnPopup(popups, wx, wy, '✕', '#64748B');
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
@@ -701,7 +791,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       }
 
       if (e.button === 0) {
-        if (state.activeMissileKind) {
+        if (state.activeMissileKind || state.selectedMissileId) {
           handleTapOrClick(wx, wy);
           return;
         }
@@ -901,7 +991,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           return;
         }
 
-        if (state.activeMissileKind) {
+        if (state.activeMissileKind || state.selectedMissileId) {
           handleTapOrClick(wx, wy);
           return;
         }
@@ -937,8 +1027,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           longPressTimer = null;
           const liveState = matchRef.current;
           if (liveState.phase !== 'playing') return;
-          if (liveState.activeMissileKind) {
+          if (liveState.activeMissileKind || liveState.selectedMissileId) {
             liveState.activeMissileKind = null;
+            liveState.selectedMissileId = null;
             pointerState.longPressTriggered = true;
             pointerState.isDraggingMarquee = false;
             pointerState.isPanning = false;
@@ -1112,8 +1203,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           performance.now() - pointerState.twoFingerTapStart < 320 &&
           state.phase === 'playing'
         ) {
-          if (state.activeMissileKind) {
+          if (state.activeMissileKind || state.selectedMissileId) {
             state.activeMissileKind = null;
+            state.selectedMissileId = null;
             pointerState.twoFingerCancelLock = true;
             callbacksRef.current.onHudSync(buildHudSnapshot(state));
           } else if (state.activeBuildMode) {
@@ -1197,8 +1289,9 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       if (code === 'Escape' || code === 'KeyP') {
         if (code === 'Escape') {
-          if (state.activeMissileKind) {
+          if (state.activeMissileKind || state.selectedMissileId) {
             state.activeMissileKind = null;
+            state.selectedMissileId = null;
             callbacksRef.current.onHudSync(buildHudSnapshot(state));
             return;
           }
@@ -1290,7 +1383,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     let timeoutId: number | null = null;
     let disposed = false;
     const seenMpProjectileIds = new Set<string>();
-    const seenMpMissileIds = new Set<string>();
+    const seenMpMissiles = new Map<string, { x: number; y: number }>();
     const seenMpDeadUnitIds = new Set<string>();
 
     const loop = (now: number) => {
@@ -1319,20 +1412,30 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         cameraRef.current.y = state.worldHeight * 0.5 + Math.cos(now * 0.00018) * Math.min(90, panSpanY);
       }
 
+      const camX = cameraRef.current.x;
+      const camY = cameraRef.current.y;
+      const camZoom = cameraRef.current.zoom;
+      const inAudioZone = (wx: number, wy: number) =>
+        isWorldPointInCameraAudioZone(wx, wy, camX, camY, camZoom, viewW, viewH);
+
       if (state.phase === 'playing' && !state.roomCode) {
         const { events } = stepSimulation(state, dt, particles);
         for (const ev of events) {
-          if (ev.type === 'rifle') gameAudio.playRifle(ev.unitKind);
-          else if (ev.type === 'cannon') gameAudio.playCannon();
-          else if (ev.type === 'missile_launch') gameAudio.playMissileLaunch();
-          else if (ev.type === 'build') {
-            gameAudio.playBuild();
+          const audible = inAudioZone(ev.x, ev.y);
+          if (ev.type === 'rifle') {
+            if (audible) gameAudio.playRifle(ev.unitKind);
+          } else if (ev.type === 'cannon') {
+            if (audible) gameAudio.playCannon();
+          } else if (ev.type === 'missile_launch') {
+            if (audible) gameAudio.playMissileLaunch();
+          } else if (ev.type === 'build') {
+            if (audible) gameAudio.playBuild();
             spawnPopup(popups, ev.x, ev.y - 24, '✓', '#1D4ED8');
           } else if (ev.type === 'coin') {
             gameAudio.playCoin();
             spawnPopup(popups, ev.x, ev.y - 18, '+$0.50', '#15803D');
           } else if (ev.type === 'explosion') {
-            gameAudio.playExplosion(Boolean(ev.heavy));
+            if (audible) gameAudio.playExplosion(Boolean(ev.heavy));
             for (let ei = 0; ei < explosions.length; ei++) {
               const ex = explosions[ei];
               if (!ex.active) {
@@ -1352,7 +1455,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const currentProjIds = new Set<string>();
         for (const p of state.projectiles) {
           currentProjIds.add(p.id);
-          if (!seenMpProjectileIds.has(p.id)) {
+          if (!seenMpProjectileIds.has(p.id) && inAudioZone(p.x, p.y)) {
             if (p.kind === 'bullet') gameAudio.playRifle();
             else gameAudio.playCannon();
           }
@@ -1360,26 +1463,26 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         seenMpProjectileIds.clear();
         currentProjIds.forEach((id) => seenMpProjectileIds.add(id));
 
-        const currentMissileIds = new Set<string>();
+        const currentMissiles = new Map<string, { x: number; y: number }>();
         for (const m of state.missiles ?? []) {
-          currentMissileIds.add(m.id);
-          if (!seenMpMissileIds.has(m.id)) {
+          currentMissiles.set(m.id, { x: m.targetX, y: m.targetY });
+          if (!seenMpMissiles.has(m.id) && inAudioZone(m.startX, m.startY)) {
             gameAudio.playMissileLaunch();
           }
         }
-        for (const prevMId of seenMpMissileIds) {
-          if (!currentMissileIds.has(prevMId)) {
+        for (const [prevMId, prevPos] of seenMpMissiles.entries()) {
+          if (!currentMissiles.has(prevMId) && inAudioZone(prevPos.x, prevPos.y)) {
             gameAudio.playExplosion(true);
           }
         }
-        seenMpMissileIds.clear();
-        currentMissileIds.forEach((id) => seenMpMissileIds.add(id));
+        seenMpMissiles.clear();
+        currentMissiles.forEach((pos, id) => seenMpMissiles.set(id, pos));
 
         const currentDeadIds = new Set<string>();
         for (const u of state.units) {
           if (u.isDead) {
             currentDeadIds.add(u.id);
-            if (!seenMpDeadUnitIds.has(u.id)) {
+            if (!seenMpDeadUnitIds.has(u.id) && inAudioZone(u.x, u.y)) {
               gameAudio.playExplosion(u.kind === 'tank');
             }
           }
@@ -1541,25 +1644,39 @@ function drawCroppedSpriteContain(
 function renderRoads(
   ctx: CanvasRenderingContext2D,
   roads: RoadPath[],
-  atlas: SpriteAtlas,
   visLeft: number,
   visRight: number,
   visTop: number,
-  visBottom: number,
-  worldW: number,
-  worldH: number
+  visBottom: number
 ): void {
   if (!roads || roads.length === 0) return;
 
   for (const road of roads) {
     if (road.points.length < 2) continue;
 
-    // 1. Continuous asphalt shoulder bed + curved bend joints
+    let anyVisible = false;
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const p0 = road.points[i];
+      const p1 = road.points[i + 1];
+      if (
+        Math.max(p0.x, p1.x) + road.width >= visLeft &&
+        Math.min(p0.x, p1.x) - road.width <= visRight &&
+        Math.max(p0.y, p1.y) + road.width >= visTop &&
+        Math.min(p0.y, p1.y) - road.width <= visBottom
+      ) {
+        anyVisible = true;
+        break;
+      }
+    }
+    if (!anyVisible) continue;
+
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#2B2E33';
-    ctx.lineWidth = road.width + 8;
+
+    // Warm compacted earth/gravel border
+    ctx.strokeStyle = '#8B7A62';
+    ctx.lineWidth = road.width + 6;
     ctx.beginPath();
     ctx.moveTo(road.points[0].x, road.points[0].y);
     for (let i = 1; i < road.points.length; i++) {
@@ -1567,99 +1684,168 @@ function renderRoads(
     }
     ctx.stroke();
 
-    ctx.strokeStyle = '#383C42';
+    // Inner village path bed
+    ctx.strokeStyle = '#D6C6A5';
     ctx.lineWidth = road.width;
     ctx.stroke();
+
+    // Subtle wheel-rut center seam
+    ctx.strokeStyle = 'rgba(107, 90, 66, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 10]);
+    ctx.stroke();
+    ctx.setLineDash([]);
     ctx.restore();
+  }
+}
 
-    // 2. Tile crisp road texture seamlessly along each segment
-    const spriteKey: SpriteKey =
-      road.kind === 'highway'
-        ? 'road_highway'
-        : road.kind === 'weathered'
-          ? 'road_weathered'
-          : 'road_seamless';
-    const sprite = atlas[spriteKey];
+const TERRITORY_GRID_STEP = 96;
+const MARCHING_EDGES: Record<number, Array<[number, number]>> = {
+  1: [[3, 2]],
+  2: [[2, 1]],
+  3: [[3, 1]],
+  4: [[0, 1]],
+  5: [
+    [3, 0],
+    [2, 1],
+  ],
+  6: [[0, 2]],
+  7: [[3, 0]],
+  8: [[3, 0]],
+  9: [[0, 2]],
+  10: [
+    [0, 1],
+    [3, 2],
+  ],
+  11: [[0, 1]],
+  12: [[3, 1]],
+  13: [[2, 1]],
+  14: [[3, 2]],
+};
 
-    for (let i = 0; i < road.points.length - 1; i++) {
-      const p0 = road.points[i];
-      const p1 = road.points[i + 1];
-      const minX = Math.min(p0.x, p1.x) - road.width;
-      const maxX = Math.max(p0.x, p1.x) + road.width;
-      const minY = Math.min(p0.y, p1.y) - road.width;
-      const maxY = Math.max(p0.y, p1.y) + road.width;
-      if (maxX < visLeft || minX > visRight || maxY < visTop || minY > visBottom) {
-        continue;
+let cachedTerritorySig = '';
+let cachedTerritoryContours = new Map<Faction, number[]>();
+
+function getTerritoryContours(state: RtsMatchState): Map<Faction, number[]> {
+  const hubs = state.buildings.filter(
+    (b) => b.hp > 0 && (b.kind === 'castle' || b.kind === 'barracks')
+  );
+  const sig =
+    `${state.terrainSeed}:${state.worldWidth}x${state.worldHeight}|` +
+    hubs.map((b) => `${b.id}:${b.faction}:${b.kind}:${Math.round(b.x)}:${Math.round(b.y)}`).join('|');
+  if (sig === cachedTerritorySig) {
+    return cachedTerritoryContours;
+  }
+
+  const nextMap = new Map<Faction, number[]>();
+  const factions = Array.from(new Set(hubs.map((h) => h.faction)));
+  const cols = Math.ceil(state.worldWidth / TERRITORY_GRID_STEP);
+  const rows = Math.ceil(state.worldHeight / TERRITORY_GRID_STEP);
+  const stride = cols + 1;
+
+  for (const faction of factions) {
+    const field = new Float32Array(stride * (rows + 1));
+    for (let r = 0; r <= rows; r++) {
+      const y = Math.min(state.worldHeight, r * TERRITORY_GRID_STEP);
+      for (let c = 0; c <= cols; c++) {
+        const x = Math.min(state.worldWidth, c * TERRITORY_GRID_STEP);
+        const ownM = getFactionTerritoryMargin(state, faction, x, y);
+        const enemyM = getBestEnemyTerritoryMargin(state, faction, x, y);
+        field[r * stride + c] =
+          enemyM < -TERRITORY_NEUTRAL_GAP
+            ? ownM
+            : Math.min(ownM, ownM - enemyM - TERRITORY_NEUTRAL_GAP);
       }
+    }
 
-      const dx = p1.x - p0.x;
-      const dy = p1.y - p0.y;
-      const len = Math.hypot(dx, dy);
-      if (len < 1) continue;
-      const angle = Math.atan2(dy, dx);
+    const segs: number[] = [];
+    for (let r = 0; r < rows; r++) {
+      const y0 = r * TERRITORY_GRID_STEP;
+      const y1 = Math.min(state.worldHeight, (r + 1) * TERRITORY_GRID_STEP);
+      for (let c = 0; c < cols; c++) {
+        const x0 = c * TERRITORY_GRID_STEP;
+        const x1 = Math.min(state.worldWidth, (c + 1) * TERRITORY_GRID_STEP);
+        const v00 = field[r * stride + c];
+        const v10 = field[r * stride + c + 1];
+        const v11 = field[(r + 1) * stride + c + 1];
+        const v01 = field[(r + 1) * stride + c];
+        const mask =
+          (v00 >= 0 ? 8 : 0) |
+          (v10 >= 0 ? 4 : 0) |
+          (v11 >= 0 ? 2 : 0) |
+          (v01 >= 0 ? 1 : 0);
+        const pairs = MARCHING_EDGES[mask];
+        if (!pairs) continue;
 
-      ctx.save();
-      ctx.translate(p0.x, p0.y);
-      ctx.rotate(angle);
-      ctx.beginPath();
-      ctx.rect(0, -road.width * 0.5, len, road.width);
-      ctx.clip();
+        const interpEdge = (edge: number): [number, number] => {
+          const interp = (va: number, vb: number) => {
+            const denom = va - vb;
+            return Math.abs(denom) < 1e-5 ? 0.5 : Math.max(0.05, Math.min(0.95, va / denom));
+          };
+          if (edge === 0) return [x0 + (x1 - x0) * interp(v00, v10), y0];
+          if (edge === 1) return [x1, y0 + (y1 - y0) * interp(v10, v11)];
+          if (edge === 2) return [x0 + (x1 - x0) * interp(v01, v11), y1];
+          return [x0, y0 + (y1 - y0) * interp(v00, v01)];
+        };
 
-      if (sprite) {
-        const tileW = Math.max(24, road.width * (sprite.width / Math.max(1, sprite.height)));
-        for (let x = 0; x < len; x += tileW) {
-          ctx.drawImage(sprite.canvas, x, -road.width * 0.5, tileW + 0.8, road.width);
+        for (const [eA, eB] of pairs) {
+          const [ax, ay] = interpEdge(eA);
+          const [bx, by] = interpEdge(eB);
+          segs.push(ax, ay, bx, by);
         }
-      } else {
-        ctx.fillStyle = '#374151';
-        ctx.fillRect(0, -road.width * 0.5, len, road.width);
-        ctx.strokeStyle = '#FACC15';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.moveTo(0, -road.width * 0.42);
-        ctx.lineTo(len, -road.width * 0.42);
-        ctx.moveTo(0, road.width * 0.42);
-        ctx.lineTo(len, road.width * 0.42);
-        ctx.stroke();
-        ctx.strokeStyle = '#F3F4F6';
-        ctx.setLineDash([16, 14]);
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(len, 0);
-        ctx.stroke();
       }
-      ctx.restore();
+    }
+    if (segs.length > 0) {
+      nextMap.set(faction, segs);
+    }
+  }
+
+  cachedTerritorySig = sig;
+  cachedTerritoryContours = nextMap;
+  return nextMap;
+}
+
+function renderOrganicTerritories(
+  ctx: CanvasRenderingContext2D,
+  state: RtsMatchState,
+  myFaction: Faction
+): void {
+  const contours = getTerritoryContours(state);
+  const highlightOwn =
+    state.phase === 'playing' &&
+    Boolean(state.activeBuildMode || state.activeMissileKind || state.selectedMissileId);
+
+  for (const [faction, segs] of contours.entries()) {
+    if (segs.length < 4) continue;
+    const isOwn = faction === myFaction;
+    const color = getFactionColor(faction);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 4) {
+      ctx.moveTo(segs[i], segs[i + 1]);
+      ctx.lineTo(segs[i + 2], segs[i + 3]);
     }
 
-    // 3. Draw paved circular junction/turnaround discs at bends & interior endpoints
-    for (let i = 0; i < road.points.length; i++) {
-      const pt = road.points[i];
-      if (pt.x + road.width < visLeft || pt.x - road.width > visRight || pt.y + road.width < visTop || pt.y - road.width > visBottom) {
-        continue;
-      }
-      const isEdge =
-        pt.x <= 24 || pt.x >= worldW - 24 || pt.y <= 24 || pt.y >= worldH - 24;
-      if (isEdge) continue;
-      const isEndpoint = i === 0 || i === road.points.length - 1;
-      const padRadius = isEndpoint ? road.width * 0.64 : road.width * 0.52;
-      ctx.save();
-      ctx.fillStyle = '#2B2E33';
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, padRadius + 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#34383E';
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, padRadius, 0, Math.PI * 2);
-      ctx.fill();
-      if (isEndpoint) {
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, padRadius * 0.62, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
+    if (isOwn && highlightOwn) {
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.16;
+      ctx.lineWidth = 10;
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.82;
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([14, 10]);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = isOwn ? 0.34 : 0.22;
+      ctx.lineWidth = isOwn ? 2.4 : 2.0;
+      ctx.setLineDash([12, 9]);
+      ctx.stroke();
     }
+    ctx.restore();
   }
 }
 
@@ -1748,6 +1934,9 @@ function renderScene(
     targetReticleY: number;
     targetReticleTimer: number;
     targetReticleHostile: boolean;
+    isDragBuilding: boolean;
+    lastBuildDragX: number;
+    lastBuildDragY: number;
   },
   lang: LanguageCode,
   now: number
@@ -1820,87 +2009,23 @@ function renderScene(
     ctx.restore();
   }
 
-  // Procedural Asphalt Roads (3 road textures)
+  // Settlement gravel connector roads
   renderRoads(
     ctx,
     state.roads ?? [],
-    atlas,
     visLeft,
     visRight,
     visTop,
-    visBottom,
-    state.worldWidth,
-    state.worldHeight
+    visBottom
   );
-
-  // Procedural Rivers & Bridges
-  for (const river of state.rivers) {
-    if (river.points.length < 2) continue;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    // Outer bank
-    ctx.strokeStyle = palette.riverBankColor;
-    ctx.lineWidth = river.width + 20;
-    ctx.beginPath();
-    ctx.moveTo(river.points[0].x, river.points[0].y);
-    for (let i = 1; i < river.points.length; i++) {
-      ctx.lineTo(river.points[i].x, river.points[i].y);
-    }
-    ctx.stroke();
-
-    // Main water channel
-    ctx.strokeStyle = palette.riverColor;
-    ctx.lineWidth = river.width;
-    ctx.stroke();
-
-    // Animated water current highlight
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 4;
-    ctx.setLineDash([18, 22]);
-    ctx.lineDashOffset = -(now * 0.025);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Bridges
-    for (const br of river.bridges) {
-      ctx.save();
-      ctx.translate(br.x, br.y);
-      ctx.rotate(br.angle);
-      ctx.fillStyle = '#D6C7A9';
-      ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 2.2;
-      ctx.fillRect(-br.width * 0.5, -river.width * 0.72, br.width, river.width * 1.44);
-      ctx.strokeRect(-br.width * 0.5, -river.width * 0.72, br.width, river.width * 1.44);
-      ctx.strokeStyle = 'rgba(36, 34, 28, 0.35)';
-      ctx.lineWidth = 1.5;
-      for (let px = -br.width * 0.35; px <= br.width * 0.35; px += 18) {
-        ctx.beginPath();
-        ctx.moveTo(px, -river.width * 0.7);
-        ctx.lineTo(px, river.width * 0.7);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-    ctx.restore();
-  }
 
   // Arena outer ink border
   ctx.strokeStyle = '#24221C';
   ctx.lineWidth = 5;
   ctx.strokeRect(12, 12, state.worldWidth - 24, state.worldHeight - 24);
 
-  // Player Territory Perimeter Hint & Resource-Synergy Circles during Build Mode
-  if (state.activeBuildMode && state.phase === 'playing') {
-    const pZone = getFactionLayout(state, myFaction).zoneBounds;
-    ctx.save();
-    ctx.setLineDash([16, 12]);
-    ctx.strokeStyle = 'rgba(29, 78, 216, 0.45)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(pZone.minX, pZone.minY, pZone.maxX - pZone.minX, pZone.maxY - pZone.minY);
-    ctx.restore();
-  }
+  // Organic non-square wavy faction territory borders (Marching Squares)
+  renderOrganicTerritories(ctx, state, myFaction);
 
   // Resource Nodes
   for (const node of state.resourceNodes) {
@@ -2205,40 +2330,136 @@ function renderScene(
     ctx.restore();
   }
 
-  if (state.activeMissileKind && state.phase === 'playing') {
-    const mbp = MISSILE_BLUEPRINTS[state.activeMissileKind];
-    const pCastle = state.buildings.find((b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0);
-    const pLay = getFactionLayout(state, myFaction);
-    const cx = pCastle?.x ?? pLay.castleX;
-    const cy = pCastle?.y ?? pLay.castleY;
-    const dist = Math.hypot(pointerState.hoverWorldX - cx, pointerState.hoverWorldY - cy);
-    const inRange = dist <= mbp.rangeKm;
-
+  // Render physical placed missile launch pads on the ground
+  for (const pm of state.placedMissiles ?? []) {
+    if (pm.hp <= 0) continue;
+    if (pm.x < visLeft - 70 || pm.x > visRight + 70 || pm.y < visTop - 70 || pm.y > visBottom + 70) {
+      continue;
+    }
+    const pmColor = getFactionColor(pm.faction);
+    const isPadSelected = state.selectedMissileId === pm.id && pm.faction === myFaction;
     ctx.save();
-    ctx.setLineDash([14, 10]);
-    ctx.strokeStyle = 'rgba(185, 28, 28, 0.55)';
+    ctx.translate(pm.x, pm.y);
+
+    if (isPadSelected) {
+      const pulse = 0.65 + Math.sin(now * 0.01) * 0.25;
+      ctx.strokeStyle = '#1D4ED8';
+      ctx.globalAlpha = pulse;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, pm.radius + 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Ground shadow + octagonal concrete launch pad
+    ctx.fillStyle = 'rgba(36, 34, 28, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(2, 6, pm.radius + 3, pm.radius * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#57534E';
+    ctx.strokeStyle = pmColor;
     ctx.lineWidth = 2.6;
     ctx.beginPath();
-    ctx.arc(cx, cy, mbp.rangeKm, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.setLineDash([6, 5]);
-    ctx.fillStyle = inRange ? 'rgba(22, 163, 74, 0.16)' : 'rgba(185, 28, 28, 0.2)';
-    ctx.strokeStyle = inRange ? '#15803D' : '#B91C1C';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.arc(pointerState.hoverWorldX, pointerState.hoverWorldY, mbp.blastRadius, 0, Math.PI * 2);
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2 + Math.PI / 8;
+      const px = Math.cos(ang) * pm.radius;
+      const py = Math.sin(ang) * pm.radius * 0.82;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    ctx.setLineDash([]);
+    // Blast pit dark ring
+    ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.moveTo(pointerState.hoverWorldX - 18, pointerState.hoverWorldY);
-    ctx.lineTo(pointerState.hoverWorldX + 18, pointerState.hoverWorldY);
-    ctx.moveTo(pointerState.hoverWorldX, pointerState.hoverWorldY - 18);
-    ctx.lineTo(pointerState.hoverWorldX, pointerState.hoverWorldY + 18);
-    ctx.stroke();
+    ctx.ellipse(0, 1, pm.radius * 0.56, pm.radius * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Upright missile sprite mounted on pad
+    const mSprite = atlas[pm.kind];
+    const mDrawH = pm.kind === 'missile_3' ? 46 : pm.kind === 'missile_2' ? 40 : 34;
+    if (mSprite) {
+      const mDrawW = mDrawH * (mSprite.width / Math.max(1, mSprite.height));
+      ctx.drawImage(mSprite.canvas, -mDrawW * 0.5, -mDrawH * 0.72, mDrawW, mDrawH);
+    } else {
+      ctx.fillStyle = pmColor;
+      ctx.fillRect(-5, -20, 10, 22);
+    }
     ctx.restore();
+  }
+
+  // Step 1 Missile Pad placement footprint preview
+  if (state.activeMissileKind && state.phase === 'playing') {
+    const mbp = MISSILE_BLUEPRINTS[state.activeMissileKind];
+    const validPad = isValidMissilePadLocation(
+      state,
+      myFaction,
+      pointerState.hoverWorldX,
+      pointerState.hoverWorldY
+    );
+    ctx.save();
+    ctx.fillStyle = validPad ? 'rgba(21, 128, 61, 0.22)' : 'rgba(185, 28, 28, 0.25)';
+    ctx.strokeStyle = validPad ? '#15803D' : '#B91C1C';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(pointerState.hoverWorldX, pointerState.hoverWorldY, 24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (validPad) {
+      ctx.setLineDash([14, 10]);
+      ctx.strokeStyle = 'rgba(21, 128, 61, 0.38)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(pointerState.hoverWorldX, pointerState.hoverWorldY, mbp.rangeKm, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Step 2 Selected Missile Pad target reticle & range circle centered on pad
+  if (state.selectedMissileId && state.phase === 'playing') {
+    const selectedPad = (state.placedMissiles ?? []).find(
+      (pm) => pm.id === state.selectedMissileId && pm.faction === myFaction && pm.hp > 0
+    );
+    if (selectedPad) {
+      const mbp = MISSILE_BLUEPRINTS[selectedPad.kind];
+      const dist = Math.hypot(
+        pointerState.hoverWorldX - selectedPad.x,
+        pointerState.hoverWorldY - selectedPad.y
+      );
+      const inRange = dist <= mbp.rangeKm;
+
+      ctx.save();
+      ctx.setLineDash([14, 10]);
+      ctx.strokeStyle = 'rgba(185, 28, 28, 0.58)';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(selectedPad.x, selectedPad.y, mbp.rangeKm, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.setLineDash([6, 5]);
+      ctx.fillStyle = inRange ? 'rgba(22, 163, 74, 0.16)' : 'rgba(185, 28, 28, 0.2)';
+      ctx.strokeStyle = inRange ? '#15803D' : '#B91C1C';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(pointerState.hoverWorldX, pointerState.hoverWorldY, mbp.blastRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(pointerState.hoverWorldX - 18, pointerState.hoverWorldY);
+      ctx.lineTo(pointerState.hoverWorldX + 18, pointerState.hoverWorldY);
+      ctx.moveTo(pointerState.hoverWorldX, pointerState.hoverWorldY - 18);
+      ctx.lineTo(pointerState.hoverWorldX, pointerState.hoverWorldY + 18);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   const sortedUnits = [...state.units].sort((a, b) => a.y - b.y);
@@ -2437,7 +2658,7 @@ function renderMinimap(
 
   // Roads on minimap
   if (state.roads && state.roads.length > 0) {
-    ctx.strokeStyle = 'rgba(55, 65, 81, 0.55)';
+    ctx.strokeStyle = 'rgba(139, 122, 98, 0.55)';
     ctx.lineWidth = 1.6;
     for (const rd of state.roads) {
       if (rd.points.length < 2) continue;
@@ -2448,19 +2669,6 @@ function renderMinimap(
       }
       ctx.stroke();
     }
-  }
-
-  // Rivers on minimap
-  ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
-  ctx.lineWidth = 2;
-  for (const r of state.rivers) {
-    if (r.points.length < 2) continue;
-    ctx.beginPath();
-    ctx.moveTo(mm.x + r.points[0].x * sx, mm.y + r.points[0].y * sy);
-    for (let i = 1; i < r.points.length; i++) {
-      ctx.lineTo(mm.x + r.points[i].x * sx, mm.y + r.points[i].y * sy);
-    }
-    ctx.stroke();
   }
 
   // Trees on minimap
@@ -2831,6 +3039,7 @@ function renderFortificationLines(
       continue;
     }
 
+    const fortKind: 'trench' | 'wall' = b.kind === 'trench' ? 'trench' : 'wall';
     const span: FortSpan = {
       x1,
       y1,
@@ -2839,9 +3048,9 @@ function renderFortificationLines(
       ang,
       len: Math.hypot(x2 - x1, y2 - y1),
       alpha: b.buildProgress < 1 ? 0.5 + b.buildProgress * 0.5 : 1,
-      kind: b.kind,
+      kind: fortKind,
     };
-    if (b.kind === 'trench') {
+    if (fortKind === 'trench') {
       trenchSpans.push(span);
     } else {
       wallSpans.push(span);

@@ -23,9 +23,11 @@ import {
   clampEnemyCount,
   createInitialMatchState,
   demolishBuilding,
+  firePlacedMissile,
   issueMoveArcCommand,
   launchMissile,
   placeBuilding,
+  placeMissilePad,
   queueUnitTraining,
   signDiplomacyPact,
   stepSimulation,
@@ -365,6 +367,8 @@ function buildSnapshotPayload(room: ServerRoom): MultiplayerSnapshotPayload | nu
     units: s.units,
     projectiles: s.projectiles,
     missiles: s.missiles ?? [],
+    placedMissiles: s.placedMissiles ?? [],
+    roads: s.roads ?? [],
     tacticalArcs: s.tacticalArcs,
     trainingQueue: s.trainingQueue,
     factionResources: s.factionResources,
@@ -1475,6 +1479,16 @@ async function startServer() {
         }
       } else if (msg.type === 'cmd:missile') {
         const res = launchMissile(room.state, msg.kind, slot.faction, msg.x, msg.y);
+        if (!res.ok && res.reason) {
+          sendWs(ws, { type: 'error', message: res.reason });
+        }
+      } else if (msg.type === 'cmd:place_missile') {
+        const res = placeMissilePad(room.state, msg.kind, slot.faction, msg.x, msg.y);
+        if (!res.ok && res.reason) {
+          sendWs(ws, { type: 'error', message: res.reason });
+        }
+      } else if (msg.type === 'cmd:fire_missile') {
+        const res = firePlacedMissile(room.state, msg.padId, slot.faction, msg.x, msg.y);
         if (!res.ok && res.reason) {
           sendWs(ws, { type: 'error', message: res.reason });
         }

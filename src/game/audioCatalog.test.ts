@@ -10,6 +10,7 @@ import {
   MISSILE_LAUNCH_SFX_SRC,
   RIFLE_SFX_SRCS,
   isBurstRifleUnit,
+  isWorldPointInCameraAudioZone,
   pickExplosionSfxSrc,
   pickRifleSfxSrc,
   shouldPlayMenuBgm,
@@ -83,4 +84,14 @@ test('stepSimulation emits rifle, cannon, and heavy explosion events for gamepla
     }
   }
   assert.equal(sawHeavyExplosion, true);
+});
+
+test('camera audio zone allows gunfire inside active combat view and silences off-screen enemy battles', () => {
+  // Camera centered at (1000, 1000) with 1440x900 viewport at zoom=1 -> visible range [280..1720, 550..1450] + 64px margin
+  assert.equal(isWorldPointInCameraAudioZone(1120, 980, 1000, 1000, 1, 1440, 900), true);
+  assert.equal(isWorldPointInCameraAudioZone(1750, 1000, 1000, 1000, 1, 1440, 900), true);
+  // Distant enemy battle across map is completely silent
+  assert.equal(isWorldPointInCameraAudioZone(4200, 3100, 1000, 1000, 1, 1440, 900), false);
+  // Moving the camera over the distant combat zone immediately makes it audible
+  assert.equal(isWorldPointInCameraAudioZone(4200, 3100, 4100, 3050, 1, 1440, 900), true);
 });

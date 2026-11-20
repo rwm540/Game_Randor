@@ -4,6 +4,8 @@ import {
   BUILDING_BLUEPRINTS,
   MISSILE_BLUEPRINTS,
   UNIT_BLUEPRINTS,
+  WORKERS_PER_FARM,
+  WORKERS_PER_QUARRY,
   canAffordBuilding,
   canAffordUnitFull,
   computeRationEfficiency,
@@ -39,11 +41,13 @@ import {
   MissileKind,
   PactKind,
   Particle,
+  PlacedMissile,
   Projectile,
   ResourceNodeKind,
   Resources,
   RtsMatchState,
   TensionPhase,
+  TrainingOrder,
   Unit,
   UnitKind,
   UnitRole,
@@ -955,10 +959,12 @@ export function createInitialMatchState(
     resourceNodes: terrain.resourceNodes,
     projectiles: [],
     missiles: [],
+    placedMissiles: [],
     tacticalArcs: [],
     trainingQueue: [],
     selectedUnitIds: [],
     selectedBuildingId: null,
+    selectedMissileId: null,
     activeBuildMode: null,
     activeMissileKind: null,
     deployBatchSize: 3,
@@ -1021,6 +1027,204 @@ export function createInitialMatchState(
   return state;
 }
 
+export const CASTLE_TERRITORY_RADIUS = 660;
+export const BARRACKS_TERRITORY_RADIUS = 480;
+export const TERRITORY_NEUTRAL_GAP = 16;
+export const BARRACKS_EXPANSION_REACH = 380;
+
+export function getHubOrganicRadius(
+  baseR: number,
+  terrainSeed: number,
+  hubX: number,
+  hubY: number,
+  theta: number
+): number {
+  const h1 = ((terrainSeed ^ (Math.round(hubX) * 73856093) ^ (Math.round(hubY) * 19349663)) >>> 0) % 628;
+  const h2 = ((terrainSeed * 31 + Math.round(hubX) * 17 + Math.round(hubY) * 53) >>> 0) % 628;
+  const p1 = h1 / 100;
+  const p2 = h2 / 100;
+  const p3 = ((h1 + h2) % 628) / 100;
+  const wave =
+    0.11 * Math.sin(3 * theta + p1) +
+    0.07 * Math.cos(5 * theta + p2) +
+    0.04 * Math.sin(7 * theta + p3);
+  return baseR * (1 + wave);
+}
+
+export function getFactionTerritoryMargin(
+  state: RtsMatchState,
+  faction: Faction,
+  x: number,
+  y: number
+): number {
+  let best = -Infinity;
+  for (const b of state.buildings) {
+    if (b.faction !== faction || b.hp <= 0) continue;
+    if (b.kind !== 'castle' && b.kind !== 'barracks') continue;
+    const baseR = b.kind === 'castle' ? CASTLE_TERRITORY_RADIUS : BARRACKS_TERRITORY_RADIUS;
+    const dx = x - b.x;
+    const dy = y - b.y;
+    const dist = Math.hypot(dx, dy);
+    const theta = Math.atan2(dy, dx);
+    const hubR = getHubOrganicRadius(baseR, state.terrainSeed, b.x, b.y, theta);
+    const margin = hubR - dist;
+    if (margin > best) best = margin;
+  }
+  return best;
+}
+
+export function getBestEnemyTerritoryMargin(
+  state: RtsMatchState,
+  faction: Faction,
+  x: number,
+  y: number
+): number {
+  let best = -Infinity;
+  const candidates: Faction[] = ['player', ...state.activeEnemyFactions];
+  for (const other of candidates) {
+    if (other === faction) continue;
+    const m = getFactionTerritoryMargin(state, other, x, y);
+    if (m > best) best = m;
+  }
+  return best;
+}
+
+export function isPointInFactionTerritory(
+  state: RtsMatchState,
+  faction: Faction,
+  x: number,
+  y: number
+): boolean {
+  const ownMargin = getFactionTerritoryMargin(state, faction, x, y);
+  if (ownMargin < 0) return false;
+  const enemyMargin = getBestEnemyTerritoryMargin(state, faction, x, y);
+  if (enemyMargin < 0) return true;
+  return ownMargin >= enemyMargin + TERRITORY_NEUTRAL_GAP;
+}
+
+export function isPointInAnyEnemyTerritory(
+  state: RtsMatchState,
+  faction: Faction,
+  x: number,
+  y: number
+): boolean {
+  const enemyMargin = getBestEnemyTerritoryMargin(state, faction, x, y);
+  if (enemyMargin < 0) return false;
+  const ownMargin = getFactionTerritoryMargin(state, faction, x, y);
+  if (ownMargin < 0) return true;
+  return enemyMargin >= ownMargin - TERRITORY_NEUTRAL_GAP;
+}
+
+export function canExpandFrontierBarracksAt(
+  state: RtsMatchState,
+  faction: Faction,
+  x: number,
+  y: number
+): boolean {
+  const enemyMargin = getBestEnemyTerritoryMargin(state, faction, x, y);
+  if (enemyMargin >= -40) return false;
+  const ownMargin = getFactionTerritoryMargin(state, faction, x, y);
+  return ownMargin >= -BARRACKS_EXPANSION_REACH;
+}
+
+export interface FactionWorkforceStats {
+  popCap: number;
+  workerPop: number;
+  militaryPop: number;
+  usedPop: number;
+  freePop: number;
+  workforceEfficiency: number;
+}
+
+export function computeFactionWorkforceStats(
+  buildings: Building[],
+  units: Unit[],
+  trainingQueue: TrainingOrder[],
+  faction: Faction
+): FactionWorkforceStats {
+  const popCap = computePopCap(buildings, faction);
+  let farms = 0;
+  let quarries = 0;
+  for (const b of buildings) {
+    if (b.faction !== faction || b.hp <= 0) continue;
+    if (b.kind === 'farm') farms += 1;
+    else if (b.kind === 'quarry') quarries += 1;
+  }
+  const workerPop = farms * WORKERS_PER_FARM + quarries * WORKERS_PER_QUARRY;
+  const queued = trainingQueue.filter((q) => q.faction === faction).length;
+  const militaryPop = countFactionUnits(units, faction) + queued;
+  const usedPop = workerPop + militaryPop;
+  const freePop = Math.max(0, popCap - usedPop);
+  const availableForWorkers = Math.max(0, popCap - militaryPop);
+  const workforceEfficiency =
+    workerPop <= 0 ? 1 : Math.max(0.2, Math.min(1, availableForWorkers / workerPop));
+  return {
+    popCap,
+    workerPop,
+    militaryPop,
+    usedPop,
+    freePop,
+    workforceEfficiency,
+  };
+}
+
+function connectSettlementRoadSegments(state: RtsMatchState, newBuilding: Building): void {
+  if (
+    newBuilding.kind !== 'house' &&
+    newBuilding.kind !== 'apartment' &&
+    newBuilding.kind !== 'quarry'
+  ) {
+    return;
+  }
+  if (!state.roads) state.roads = [];
+  const settlementKinds = new Set<BuildingKind>([
+    'house',
+    'apartment',
+    'quarry',
+    'farm',
+    'barracks',
+    'castle',
+  ]);
+  const neighbors = state.buildings
+    .filter(
+      (b) =>
+        b.id !== newBuilding.id &&
+        b.faction === newBuilding.faction &&
+        b.hp > 0 &&
+        settlementKinds.has(b.kind)
+    )
+    .map((b) => ({ b, dist: Math.hypot(b.x - newBuilding.x, b.y - newBuilding.y) }))
+    .filter((item) => item.dist >= 32 && item.dist <= 580)
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, 2);
+
+  for (const { b } of neighbors) {
+    const x1 = Math.round(b.x);
+    const y1 = Math.round(b.y);
+    const x2 = Math.round(newBuilding.x);
+    const y2 = Math.round(newBuilding.y);
+    const alreadyConnected = state.roads.some((r) => {
+      if (r.points.length < 2) return false;
+      const p0 = r.points[0];
+      const p1 = r.points[r.points.length - 1];
+      const dForward = Math.hypot(p0.x - x1, p0.y - y1) + Math.hypot(p1.x - x2, p1.y - y2);
+      const dReverse = Math.hypot(p0.x - x2, p0.y - y2) + Math.hypot(p1.x - x1, p1.y - y1);
+      return dForward < 28 || dReverse < 28;
+    });
+    if (!alreadyConnected) {
+      state.roads.push({
+        id: nextId(state, 'rd'),
+        kind: 'seamless',
+        width: 22,
+        points: [
+          { x: x1, y: y1 },
+          { x: x2, y: y2 },
+        ],
+      });
+    }
+  }
+}
+
 export function isValidBuildLocation(
   state: RtsMatchState,
   kind: BuildingKind,
@@ -1034,16 +1238,21 @@ export function isValidBuildLocation(
     return false;
   }
 
-  const layout = getFactionLayout(state, faction);
-  const bounds = layout.zoneBounds;
+  // Nobody may construct inside another faction's organic territory
+  if (isPointInAnyEnemyTerritory(state, faction, x, y)) {
+    return false;
+  }
 
-  // Allow expansion inside home zone OR within 720px of any living friendly structure
-  const inHomeTerritory =
-    x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
-  const nearFriendly = state.buildings.some(
-    (b) => b.faction === faction && b.hp > 0 && Math.hypot(b.x - x, b.y - y) <= 720
-  );
-  if (!inHomeTerritory && !nearFriendly) return false;
+  // Only barracks can pioneer into unclaimed neutral land (+380px frontier reach);
+  // all other buildings must remain strictly inside the faction's own organic borders.
+  const inOwnTerritory = isPointInFactionTerritory(state, faction, x, y);
+  if (kind === 'barracks') {
+    if (!inOwnTerritory && !canExpandFrontierBarracksAt(state, faction, x, y)) {
+      return false;
+    }
+  } else if (!inOwnTerritory) {
+    return false;
+  }
 
   for (const n of state.resourceNodes) {
     if (n.remaining <= 0) continue;
@@ -1056,7 +1265,6 @@ export function isValidBuildLocation(
     if (b.hp <= 0) continue;
     const isLineFort = (kind === 'wall' || kind === 'trench') && (b.kind === 'wall' || b.kind === 'trench');
     if (isLineFort) {
-      // Allow smooth continuous road-like wall/trench placement along any drag angle
       const minCenterDist = kind === b.kind ? 24 : 32;
       if (Math.hypot(b.x - x, b.y - y) < minCenterDist) {
         return false;
@@ -1095,8 +1303,26 @@ export function placeBuilding(
       reason: `دلار بازی کافی نیست (هزینه ساخت: ${formatGameDollars(usdCost, state.mode)}). از بازار منابع بفروشید!`,
     };
   }
+
+  if (kind === 'farm' || kind === 'quarry') {
+    const requiredWorkers = kind === 'farm' ? WORKERS_PER_FARM : WORKERS_PER_QUARRY;
+    const wf = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, faction);
+    if (wf.freePop < requiredWorkers) {
+      return {
+        ok: false,
+        reason: `جمعیت آزاد کافی نیست (نیاز به ${requiredWorkers} کارگر؛ خانه یا برج مسکونی بسازید).`,
+      };
+    }
+  }
+
   if (!isValidBuildLocation(state, kind, faction, x, y)) {
-    return { ok: false, reason: 'این موقعیت خارج از قلمرو یا کنار ساختمان دیگر است.' };
+    return {
+      ok: false,
+      reason:
+        kind === 'barracks'
+          ? 'این موقعیت داخل قلمرو دشمن یا بسیار دور از مرزهای شماست.'
+          : 'این موقعیت خارج از مرز قلمرو شما یا روی ساختمان دیگر است.',
+    };
   }
   const deducted = deductBuildingFull(resources, dollars, kind, state.mode);
   state.factionResources[faction] = deducted.resources;
@@ -1120,6 +1346,9 @@ export function placeBuilding(
   const layout = getFactionLayout(state, faction);
   const building = createBuilding(state, kind, faction, x, y, 0.28, layout, undefined, lineOpts);
   state.buildings.push(building);
+  state.factionPopCap[faction] = computePopCap(state.buildings, faction);
+  connectSettlementRoadSegments(state, building);
+
   if (faction === state.controlledFaction && kind === 'barracks') {
     state.selectedBuildingId = building.id;
   }
@@ -1165,13 +1394,47 @@ export function demolishBuilding(
   return { ok: true };
 }
 
-export function launchMissile(
+export function isValidMissilePadLocation(
+  state: RtsMatchState,
+  faction: Faction,
+  x: number,
+  y: number
+): boolean {
+  const margin = 64;
+  if (x < margin || x > state.worldWidth - margin || y < margin || y > state.worldHeight - margin) {
+    return false;
+  }
+  if (!isPointInFactionTerritory(state, faction, x, y)) {
+    return false;
+  }
+  for (const n of state.resourceNodes) {
+    if (n.remaining <= 0) continue;
+    if (Math.hypot(n.x - x, n.y - y) < n.radius + 26) {
+      return false;
+    }
+  }
+  for (const b of state.buildings) {
+    if (b.hp <= 0) continue;
+    if (Math.abs(b.x - x) < b.width * 0.5 + 28 && Math.abs(b.y - y) < b.height * 0.5 + 28) {
+      return false;
+    }
+  }
+  for (const pm of state.placedMissiles ?? []) {
+    if (pm.hp <= 0) continue;
+    if (Math.hypot(pm.x - x, pm.y - y) < 48) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function placeMissilePad(
   state: RtsMatchState,
   kind: MissileKind,
   faction: Faction,
-  targetX: number,
-  targetY: number
-): { ok: boolean; reason?: string; missile?: ActiveMissile } {
+  x: number,
+  y: number
+): { ok: boolean; reason?: string; pad?: PlacedMissile } {
   const castle = state.buildings.find(
     (b) => b.faction === faction && b.kind === 'castle' && b.hp > 0
   );
@@ -1179,37 +1442,108 @@ export function launchMissile(
     return { ok: false, reason: 'قلعه فرماندهی فعال نیست.' };
   }
   const bp = MISSILE_BLUEPRINTS[kind];
+  const dollars = state.factionDollars[faction] ?? 0;
+  if (dollars < bp.costDollars) {
+    return {
+      ok: false,
+      reason: `دلار کافی نیست (هزینه استقرار موشک: $${bp.costDollars.toLocaleString('en-US')}).`,
+    };
+  }
+  if (!isValidMissilePadLocation(state, faction, x, y)) {
+    return {
+      ok: false,
+      reason: 'محل استقرار موشک باید داخل قلمرو خودتان و دور از ساختمان‌ها باشد.',
+    };
+  }
+
+  state.factionDollars[faction] = Math.round((dollars - bp.costDollars) * 100) / 100;
+  if (!state.placedMissiles) state.placedMissiles = [];
+  const pad: PlacedMissile = {
+    id: nextId(state, 'mpad'),
+    kind,
+    faction,
+    x: Math.round(x),
+    y: Math.round(y),
+    hp: 220,
+    maxHp: 220,
+    radius: 22,
+  };
+  state.placedMissiles.push(pad);
+
+  if (faction === state.controlledFaction) {
+    state.activeMissileKind = null;
+    state.selectedMissileId = pad.id;
+    state.selectedUnitIds = [];
+    state.selectedBuildingId = null;
+    state.lastEventMessage = `${bp.labelFa} مستقر شد! اکنون روی هدف کلیک کنید تا شلیک شود.`;
+    state.lastEventCounter += 1;
+  }
+  return { ok: true, pad };
+}
+
+export function findFriendlyPlacedMissileAt(
+  state: RtsMatchState,
+  wx: number,
+  wy: number,
+  faction: Faction = state.controlledFaction,
+  hitRadius = 34
+): PlacedMissile | null {
+  let best: PlacedMissile | null = null;
+  let bestDist = Infinity;
+  for (const pm of state.placedMissiles ?? []) {
+    if (pm.faction !== faction || pm.hp <= 0) continue;
+    const d = Math.hypot(pm.x - wx, pm.y - wy);
+    if (d <= hitRadius && d < bestDist) {
+      bestDist = d;
+      best = pm;
+    }
+  }
+  return best;
+}
+
+export function firePlacedMissile(
+  state: RtsMatchState,
+  padId: string,
+  faction: Faction,
+  targetX: number,
+  targetY: number
+): { ok: boolean; reason?: string; missile?: ActiveMissile } {
+  const pad = (state.placedMissiles ?? []).find(
+    (pm) => pm.id === padId && pm.faction === faction && pm.hp > 0
+  );
+  if (!pad) {
+    return { ok: false, reason: 'سکوی موشک فعال یافت نشد.' };
+  }
+  const bp = MISSILE_BLUEPRINTS[pad.kind];
   const tx = Math.max(40, Math.min(state.worldWidth - 40, targetX));
   const ty = Math.max(40, Math.min(state.worldHeight - 40, targetY));
-  const dist = Math.hypot(tx - castle.x, ty - castle.y);
+  const dist = Math.hypot(tx - pad.x, ty - pad.y);
   if (dist > bp.rangeKm) {
     return {
       ok: false,
       reason: `هدف خارج از برد ${bp.rangeKm.toLocaleString('en-US')} کیلومتری این موشک است.`,
     };
   }
-  const dollars = state.factionDollars[faction] ?? 0;
-  if (dollars < bp.costDollars) {
-    return {
-      ok: false,
-      reason: `دلار کافی نیست (هزینه شلیک: $${bp.costDollars.toLocaleString('en-US')}).`,
-    };
+
+  state.placedMissiles = (state.placedMissiles ?? []).filter((pm) => pm.id !== pad.id);
+  if (state.selectedMissileId === pad.id) {
+    state.selectedMissileId = null;
   }
 
-  state.factionDollars[faction] = Math.round((dollars - bp.costDollars) * 100) / 100;
   const norm = Math.max(1, dist);
-  const vx = ((tx - castle.x) / norm) * bp.speed;
-  const vy = ((ty - castle.y) / norm) * bp.speed;
+  const startY = pad.y - 12;
+  const vx = ((tx - pad.x) / norm) * bp.speed;
+  const vy = ((ty - startY) / norm) * bp.speed;
 
   if (!state.missiles) state.missiles = [];
   const missile: ActiveMissile = {
     id: nextId(state, 'msl'),
-    kind,
+    kind: pad.kind,
     faction,
-    x: castle.x,
-    y: castle.y - 24,
-    startX: castle.x,
-    startY: castle.y - 24,
+    x: pad.x,
+    y: startY,
+    startX: pad.x,
+    startY,
     targetX: tx,
     targetY: ty,
     vx,
@@ -1224,10 +1558,57 @@ export function launchMissile(
 
   if (faction === state.controlledFaction) {
     state.activeMissileKind = null;
-    state.lastEventMessage = `${bp.labelFa} به سمت مختصات هدف شلیک شد!`;
+    state.lastEventMessage = `${bp.labelFa} از سکو به سمت هدف شلیک شد!`;
     state.lastEventCounter += 1;
   }
   return { ok: true, missile };
+}
+
+export function launchMissile(
+  state: RtsMatchState,
+  kind: MissileKind,
+  faction: Faction,
+  targetX: number,
+  targetY: number
+): { ok: boolean; reason?: string; missile?: ActiveMissile } {
+  const castle = state.buildings.find(
+    (b) => b.faction === faction && b.kind === 'castle' && b.hp > 0
+  );
+  if (!castle) {
+    return { ok: false, reason: 'قلعه فرماندهی فعال نیست.' };
+  }
+  const layout = getFactionLayout(state, faction);
+  let padX = castle.x + layout.dirX * 145;
+  let padY = castle.y + layout.dirY * 45;
+  let foundPadSpot = false;
+  for (let r = 120; r <= 340 && !foundPadSpot; r += 55) {
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 6) {
+      const cx = castle.x + Math.cos(a) * r;
+      const cy = castle.y + Math.sin(a) * r;
+      if (isValidMissilePadLocation(state, faction, cx, cy)) {
+        padX = cx;
+        padY = cy;
+        foundPadSpot = true;
+        break;
+      }
+    }
+  }
+  const placed = placeMissilePad(state, kind, faction, padX, padY);
+  if (!placed.ok || !placed.pad) {
+    return { ok: false, reason: placed.reason };
+  }
+  const fired = firePlacedMissile(state, placed.pad.id, faction, targetX, targetY);
+  if (!fired.ok) {
+    // Refund and clean up pad if direct launch target was out of range
+    state.placedMissiles = (state.placedMissiles ?? []).filter((pm) => pm.id !== placed.pad!.id);
+    state.factionDollars[faction] =
+      Math.round(((state.factionDollars[faction] ?? 0) + MISSILE_BLUEPRINTS[kind].costDollars) * 100) /
+      100;
+    if (state.selectedMissileId === placed.pad.id) {
+      state.selectedMissileId = null;
+    }
+  }
+  return fired;
 }
 
 export function transferUnitsToAlliedBase(
@@ -1356,13 +1737,11 @@ export function queueUnitTraining(
     state.selectedBuildingId = barracks.id;
   }
 
-  const popCap = computePopCap(state.buildings, faction);
-  const pendingForFaction = state.trainingQueue.filter((q) => q.faction === faction).length;
-  const activeUnits = countFactionUnits(state.units, faction);
+  const wf = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, faction);
 
   let queued = 0;
   for (let i = 0; i < count; i++) {
-    if (activeUnits + pendingForFaction + queued >= popCap) {
+    if (wf.usedPop + queued >= wf.popCap) {
       return {
         ok: queued > 0,
         queued,
@@ -1580,6 +1959,13 @@ function updateResourceEconomy(state: RtsMatchState, dt: number): void {
     );
     const fUnits = countFactionUnits(state.units, faction);
 
+    const wf = computeFactionWorkforceStats(
+      state.buildings,
+      state.units,
+      state.trainingQueue,
+      faction
+    );
+
     let dWater = 0;
     let dWheat = 0;
     let dWood = 0;
@@ -1587,7 +1973,7 @@ function updateResourceEconomy(state: RtsMatchState, dt: number): void {
 
     for (const b of fBuildings) {
       const bp = BUILDING_BLUEPRINTS[b.kind];
-      // Fair unified economy rules for both human and AI factions (no AI passive cheats)
+      // Fair unified economy rules for both human and AI factions (workforce scales farms/quarries)
       let mult = 1.0;
       if (b.kind === 'farm' || b.kind === 'quarry') {
         const nearNode = state.resourceNodes.some(
@@ -1601,6 +1987,7 @@ function updateResourceEconomy(state: RtsMatchState, dt: number): void {
           b.kind === 'quarry' &&
           state.trees?.some((t) => Math.hypot(t.x - b.x, t.y - b.y) < 180);
         if (nearNode || nearTree) mult *= 1.65;
+        mult *= wf.workforceEfficiency;
       }
       dWater += bp.waterPerSec * mult;
       dWheat += bp.wheatPerSec * mult;
@@ -1782,11 +2169,16 @@ function tryPlaceAiBuilding(
     return best;
   };
 
-  // 1. Resource-synergistic placement for Quarry & Farm near matching natural nodes
+  // 1. Resource-synergistic placement for Quarry & Farm near matching natural nodes inside own territory
   if (kind === 'quarry' || kind === 'farm') {
     const wantedKinds: ResourceNodeKind[] = kind === 'quarry' ? ['wood', 'stone'] : ['water', 'wheat'];
     const matchingNodes = state.resourceNodes
-      .filter((n) => n.remaining > 0 && wantedKinds.includes(n.kind))
+      .filter(
+        (n) =>
+          n.remaining > 0 &&
+          wantedKinds.includes(n.kind) &&
+          !isPointInAnyEnemyTerritory(state, faction, n.x, n.y)
+      )
       .map((n) => ({
         node: n,
         dist: nearestFriendlyDist(n.x, n.y),
@@ -1794,7 +2186,7 @@ function tryPlaceAiBuilding(
           (fb) => fb.kind === kind && Math.hypot(fb.x - n.x, fb.y - n.y) < 220
         ).length,
       }))
-      .filter((item) => item.dist <= 1650 && item.crowding < 3)
+      .filter((item) => item.dist <= 900 && item.crowding < 3)
       .sort((a, b) => a.crowding - b.crowding || a.dist - b.dist);
 
     for (const candidate of matchingNodes.slice(0, 5)) {
@@ -1836,13 +2228,12 @@ function tryPlaceAiBuilding(
     return false;
   }
 
-  // 3. Unlimited Multi-Candidate Radial & Outpost Expansion
+  // 3. Frontier Barracks Border Expansion & In-Territory Settlement Development
   let anchor = castle;
-  if (
-    (kind === 'barracks' && (plan.style === 'forward_barracks' || plan.style === 'twin_outpost')) ||
-    (friendlyBuildings.length > 5 && Math.random() < 0.65)
-  ) {
-    const scoredAnchors = [...friendlyBuildings].sort((a, b) => {
+  if (kind === 'barracks' || (friendlyBuildings.length > 5 && Math.random() < 0.65)) {
+    const hubs = friendlyBuildings.filter((b) => b.kind === 'castle' || b.kind === 'barracks');
+    const pool = kind === 'barracks' && hubs.length > 0 ? hubs : friendlyBuildings;
+    const scoredAnchors = [...pool].sort((a, b) => {
       const pa = Math.cos(plan.expansionAngle) * (a.x - castle.x) + Math.sin(plan.expansionAngle) * (a.y - castle.y);
       const pb = Math.cos(plan.expansionAngle) * (b.x - castle.x) + Math.sin(plan.expansionAngle) * (b.y - castle.y);
       return pb - pa;
@@ -1858,13 +2249,16 @@ function tryPlaceAiBuilding(
       : 0;
   const preferredAngle =
     kind === 'barracks'
-      ? plan.expansionAngle + branchSign + (Math.random() - 0.5) * 0.75
+      ? plan.expansionAngle + branchSign + (Math.random() - 0.5) * 0.65
       : plan.expansionAngle + (Math.random() - 0.5) * Math.PI * 1.85;
 
+  // Barracks expand outward into neutral ground (+380px frontier reach); other buildings stay inside own borders
   const radii =
-    plan.style === 'fortress_cluster'
-      ? [160, 225, 305, 390, 480]
-      : [185, 265, 360, 460, 560];
+    kind === 'barracks'
+      ? [380, 490, 600, 720, 260]
+      : plan.style === 'fortress_cluster'
+        ? [155, 220, 295, 370, 445]
+        : [175, 250, 330, 415, 495];
 
   for (const r of radii) {
     for (let step = 0; step < 8; step++) {
@@ -1955,11 +2349,10 @@ function updateSingleRivalAi(
     }
   }
 
-  // 2. Unlimited Base & Fortification Expansion (NO hard building caps!)
+  // 2. Unlimited Base & Fortification Expansion (bounded by organic territory & workforce pop)
   const aiBuildings = aiBuildingsPre;
   const aiUnits = aiUnitsPre;
-  const pendingTraining = state.trainingQueue.filter((q) => q.faction === faction).length;
-  const popCap = state.factionPopCap[faction];
+  const wf = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, faction);
   const rationEff = state.factionRationEfficiency[faction] ?? 1;
 
   const aiFarms = aiBuildings.filter((b) => b.kind === 'farm').length;
@@ -1969,7 +2362,7 @@ function updateSingleRivalAi(
   const aiWalls = aiBuildings.filter((b) => b.kind === 'wall').length;
 
   const buildQueue: BuildingKind[] = [];
-  const popHeadroom = popCap - (aiUnits.length + pendingTraining);
+  const popHeadroom = wf.freePop;
 
   if (popHeadroom < 6) {
     if (canAffordBuilding(res, 'apartment', state.factionDollars[faction], state.mode)) {
@@ -1977,7 +2370,7 @@ function updateSingleRivalAi(
     }
     buildQueue.push('house', 'apartment');
   }
-  if (rationEff < 0.93 || res.water < 150 || res.wheat < 150) {
+  if ((rationEff < 0.93 || res.water < 150 || res.wheat < 150) && popHeadroom >= WORKERS_PER_FARM) {
     buildQueue.push('farm');
   }
   if (
@@ -1999,9 +2392,8 @@ function updateSingleRivalAi(
   const shift = Math.floor(Math.random() * styleOrder.length);
   const rotatedOrder = [...styleOrder.slice(shift), ...styleOrder.slice(0, shift)];
 
-  // Ensure economic balance without stopping expansion at small counts
-  if (aiQuarries < aiFarms + 1) buildQueue.push('quarry');
-  if (aiFarms < aiQuarries + 1) buildQueue.push('farm');
+  if (aiQuarries < aiFarms + 1 && popHeadroom >= WORKERS_PER_QUARRY) buildQueue.push('quarry');
+  if (aiFarms < aiQuarries + 1 && popHeadroom >= WORKERS_PER_FARM) buildQueue.push('farm');
   if (aiTrenches < Math.max(2, Math.floor(aiBuildings.length * 0.45))) buildQueue.push('trench');
   if (aiWalls < Math.max(2, Math.floor(aiBuildings.length * 0.4))) buildQueue.push('wall');
   buildQueue.push(...rotatedOrder);
@@ -2015,10 +2407,10 @@ function updateSingleRivalAi(
     }
   }
 
-  // 3. Strictly Economy, Ration & PopCap-Gated Recruitment (no free spawns or cheats)
+  // 3. Strictly Economy, Ration & Combined Workforce/Military PopCap-Gated Recruitment
   const curDollars = state.factionDollars[faction] ?? 0;
   const latestRationEff = state.factionRationEfficiency[faction] ?? rationEff;
-  const latestPopCap = state.factionPopCap[faction];
+  const latestWf = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, faction);
   const readyBarracksCount = state.buildings.filter(
     (b) => b.faction === faction && b.kind === 'barracks' && b.hp > 0 && b.buildProgress >= 1
   ).length;
@@ -2026,13 +2418,13 @@ function updateSingleRivalAi(
   if (
     readyBarracksCount > 0 &&
     latestRationEff >= 0.85 &&
-    aiUnits.length + pendingTraining < latestPopCap
+    latestWf.usedPop < latestWf.popCap
   ) {
     const tankCount = aiUnits.filter((u) => u.kind === 'tank').length;
     const maxTanksByPop = Math.max(1, Math.round(aiUnits.length * plan.tankTargetRatio));
     const preferredUsd = getUnitDollarCost(plan.preferredInfantry, state.mode);
     const canBurstTwo =
-      aiUnits.length + pendingTraining + 1 < latestPopCap &&
+      latestWf.usedPop + 1 < latestWf.popCap &&
       curDollars >= preferredUsd * 2.5 &&
       res.water >= 95 &&
       res.wheat >= 95;
@@ -2067,7 +2459,7 @@ function updateSingleRivalAi(
     }
   }
 
-  // 4. Fog-of-War Radar, Random AI Alliances, Allied Reinforcements & Tactical Missiles
+  // 4. Fog-of-War Radar, Random AI Alliances, Allied Reinforcements & Two-Step Tactical Missiles
   const discoveredFactions = refreshAiDiscoveredFactions(state, faction);
 
   const otherAiCastles = state.buildings.filter(
@@ -2094,31 +2486,60 @@ function updateSingleRivalAi(
     }
   }
 
-  // Launch tactical missile if AI accumulated $1M+ / $5M+ / $10M+ and has discovered a target in range
-  const missileCash = state.factionDollars[faction] ?? 0;
-  if (missileCash >= MISSILE_BLUEPRINTS.missile_1.costDollars && elapsed > 40 && Math.random() < 0.15) {
-    const kindToFire: MissileKind =
-      missileCash >= MISSILE_BLUEPRINTS.missile_3.costDollars
-        ? 'missile_3'
-        : missileCash >= MISSILE_BLUEPRINTS.missile_2.costDollars
-          ? 'missile_2'
-          : 'missile_1';
-    const rangeKm = MISSILE_BLUEPRINTS[kindToFire].rangeKm;
-    const missileTargets = state.buildings.filter(
+  // Two-step Missile Pads for AI: 1) fire deployed pad if hostile discovered castle in range; 2) deploy pad inside own organic territory
+  const ownPads = (state.placedMissiles ?? []).filter(
+    (pm) => pm.faction === faction && pm.hp > 0
+  );
+  let aiFiredPad = false;
+  for (const pad of ownPads) {
+    const padRange = MISSILE_BLUEPRINTS[pad.kind].rangeKm;
+    const padTargets = state.buildings.filter(
       (b) =>
         b.kind === 'castle' &&
         b.hp > 0 &&
         b.faction !== faction &&
         discoveredFactions.includes(b.faction) &&
         areFactionsHostile(state, faction, b.faction) &&
-        Math.hypot(b.x - castle.x, b.y - castle.y) <= rangeKm
+        Math.hypot(b.x - pad.x, b.y - pad.y) <= padRange
     );
-    if (missileTargets.length > 0) {
-      const mt = missileTargets[Math.floor(Math.random() * missileTargets.length)];
-      const mLaunch = launchMissile(state, kindToFire, faction, mt.x, mt.y);
-      if (mLaunch.ok) {
-        events?.push({ type: 'missile_launch', x: castle.x, y: castle.y });
+    if (padTargets.length > 0 && Math.random() < 0.45) {
+      const mt = padTargets[Math.floor(Math.random() * padTargets.length)];
+      const fired = firePlacedMissile(state, pad.id, faction, mt.x, mt.y);
+      if (fired.ok) {
+        events?.push({ type: 'missile_launch', x: pad.x, y: pad.y });
+        aiFiredPad = true;
+        break;
       }
+    }
+  }
+
+  const missileCash = state.factionDollars[faction] ?? 0;
+  if (
+    !aiFiredPad &&
+    ownPads.length < 2 &&
+    missileCash >= MISSILE_BLUEPRINTS.missile_1.costDollars &&
+    elapsed > 35 &&
+    Math.random() < 0.2
+  ) {
+    const kindToPlace: MissileKind =
+      missileCash >= MISSILE_BLUEPRINTS.missile_3.costDollars
+        ? 'missile_3'
+        : missileCash >= MISSILE_BLUEPRINTS.missile_2.costDollars
+          ? 'missile_2'
+          : 'missile_1';
+    for (let rad = 140; rad <= 320; rad += 60) {
+      let deployed = false;
+      for (let step = 0; step < 6; step++) {
+        const ang = plan.expansionAngle + step * (Math.PI / 3);
+        const px = Math.round(castle.x + Math.cos(ang) * rad);
+        const py = Math.round(castle.y + Math.sin(ang) * rad);
+        const placed = placeMissilePad(state, kindToPlace, faction, px, py);
+        if (placed.ok) {
+          deployed = true;
+          break;
+        }
+      }
+      if (deployed) break;
     }
   }
 
@@ -2925,6 +3346,14 @@ export function stepSimulation(
           }
         }
       }
+      for (const pm of state.placedMissiles ?? []) {
+        if (pm.hp <= 0 || !areFactionsHostile(state, m.faction, pm.faction)) continue;
+        const d = Math.hypot(pm.x - m.targetX, pm.y - m.targetY);
+        if (d <= m.blastRadius + pm.radius) {
+          pm.hp = 0;
+          spawnBurst(particles, pm.x, pm.y, 18, '#EA580C');
+        }
+      }
     } else {
       survivingMissiles.push(m);
     }
@@ -2949,6 +3378,17 @@ export function stepSimulation(
       (p) => !fallenFactions.has(p.factionA) && !fallenFactions.has(p.factionB)
     );
     state.trainingQueue = state.trainingQueue.filter((q) => !fallenFactions.has(q.faction));
+    state.placedMissiles = (state.placedMissiles ?? []).filter(
+      (pm) => !fallenFactions.has(pm.faction)
+    );
+  }
+
+  state.placedMissiles = (state.placedMissiles ?? []).filter((pm) => pm.hp > 0);
+  if (
+    state.selectedMissileId &&
+    !state.placedMissiles.some((pm) => pm.id === state.selectedMissileId && pm.hp > 0)
+  ) {
+    state.selectedMissileId = null;
   }
 
   state.units = state.units.filter((u) => !u.isDead || u.koTimer > 0);

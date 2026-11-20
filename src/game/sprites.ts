@@ -23,9 +23,6 @@ export type SpriteKey =
   | 'tank_hull'
   | 'tank_turret'
   | 'tank_shell'
-  | 'road_weathered'
-  | 'road_seamless'
-  | 'road_highway'
   | 'tank';
 
 export const SPRITE_PATHS: Record<Exclude<SpriteKey, 'tank'>, string> = {
@@ -50,9 +47,6 @@ export const SPRITE_PATHS: Record<Exclude<SpriteKey, 'tank'>, string> = {
   tank_hull: '/assets/aistudio/Top-Down_Olive_Tank_Hull_Illustration_7bb26c17.png',
   tank_turret: '/assets/aistudio/Top-Down_Olive_Tank_Turret_Sprite_26e9163d.png',
   tank_shell: '/assets/aistudio/Olive_Green_Rifle_Cartridge_Illustration_c43a0084.png',
-  road_weathered: '/assets/aistudio/Weathered_Asphalt_Road_Tile_23aa543c.png',
-  road_seamless: '/assets/aistudio/Seamless_Asphalt_Road_Texture_29b97538.png',
-  road_highway: '/assets/aistudio/Top-Down_Highway_Asphalt_Texture_6c483072.png',
 };
 
 export interface CroppedSprite {
@@ -174,20 +168,6 @@ function cropSpriteToCanvas(
   key: Exclude<SpriteKey, 'tank'>,
   img: HTMLImageElement
 ): CroppedSprite {
-  // Seamless edge-to-edge road textures must keep full bleed without padding or background stripping
-  if (key === 'road_weathered' || key === 'road_seamless' || key === 'road_highway') {
-    const rw = Math.min(512, img.naturalWidth || 512);
-    const rh = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * rw) || 128;
-    const roadCanvas = document.createElement('canvas');
-    roadCanvas.width = rw;
-    roadCanvas.height = rh;
-    const rctx = roadCanvas.getContext('2d');
-    if (rctx) {
-      rctx.drawImage(img, 0, 0, rw, rh);
-    }
-    return { canvas: roadCanvas, width: rw, height: rh, dataUrl: '' };
-  }
-
   const sampleW = 420;
   const sampleH = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * sampleW) || 420;
   const temp = document.createElement('canvas');

@@ -71,7 +71,7 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   const [sysQty, setSysQty] = useState<number>(100);
   const [p2pResource, setP2pResource] = useState<ResourceNodeKind>('wood');
   const [p2pQty, setP2pQty] = useState<string>('100');
-  const [p2pPrice, setP2pPrice] = useState<string>(hud.mode === 'demo' ? '9800' : '3');
+  const [p2pPrice, setP2pPrice] = useState<string>(hud.mode === 'demo' ? '1000' : '0.5');
   const [marketFeedback, setMarketFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -586,7 +586,7 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
                       id="p2p-price-input"
                       data-testid="p2p-price-input"
                       type="number"
-                      min={1}
+                      min={0.1}
                       step="0.5"
                       value={p2pPrice}
                       onChange={(e) => setP2pPrice(e.target.value)}

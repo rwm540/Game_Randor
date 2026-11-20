@@ -17,6 +17,7 @@ import {
   MissileKind,
   MultiplayerRoomSummary,
   PactKind,
+  PlacedMissile,
   Projectile,
   ResourceNode,
   ResourceNodeKind,
@@ -64,6 +65,8 @@ export interface MultiplayerSnapshotPayload {
   units: Unit[];
   projectiles: Projectile[];
   missiles: ActiveMissile[];
+  placedMissiles?: PlacedMissile[];
+  roads?: RoadPath[];
   tacticalArcs: TacticalArc[];
   trainingQueue: TrainingOrder[];
   factionResources: Record<Faction, Resources>;
@@ -118,6 +121,8 @@ export type ClientWsMessage =
   | { type: 'cmd:system_trade'; resource: ResourceNodeKind; side: 'buy' | 'sell'; quantity: number }
   | { type: 'cmd:demolish'; buildingId: string }
   | { type: 'cmd:missile'; kind: MissileKind; x: number; y: number }
+  | { type: 'cmd:place_missile'; kind: MissileKind; x: number; y: number }
+  | { type: 'cmd:fire_missile'; padId: string; x: number; y: number }
   | { type: 'cmd:transfer'; unitIds: string[]; targetBuildingId: string };
 
 export function applyServerSnapshotToState(
@@ -153,17 +158,26 @@ export function applyServerSnapshotToState(
       ? 'victory'
       : snap.outcome;
 
+  const nextPlacedMissiles = snap.placedMissiles ?? [];
+  const nextSelectedMissileId =
+    prev.selectedMissileId && nextPlacedMissiles.some((pm) => pm.id === prev.selectedMissileId && pm.hp > 0)
+      ? prev.selectedMissileId
+      : null;
+
   return {
     ...prev,
     phase: clientPhase,
     outcome: clientOutcome,
     buildings: snap.buildings,
     units: snap.units,
+    roads: snap.roads ?? prev.roads,
     projectiles: snap.projectiles,
     missiles: snap.missiles ?? [],
+    placedMissiles: nextPlacedMissiles,
     tacticalArcs: snap.tacticalArcs,
     trainingQueue: snap.trainingQueue,
     selectedBuildingId,
+    selectedMissileId: nextSelectedMissileId,
     factionResources: snap.factionResources,
     factionDollars: snap.factionDollars,
     factionPopCap: snap.factionPopCap,
@@ -211,15 +225,17 @@ export function buildMatchStateFromInit(
     units: snap.units,
     trees: init.trees,
     rivers: init.rivers,
-    roads: init.roads ?? [],
+    roads: snap.roads ?? init.roads ?? [],
     hills: init.hills,
     resourceNodes: init.resourceNodes,
     projectiles: snap.projectiles,
     missiles: snap.missiles ?? [],
+    placedMissiles: snap.placedMissiles ?? [],
     tacticalArcs: snap.tacticalArcs,
     trainingQueue: snap.trainingQueue,
     selectedUnitIds: [],
     selectedBuildingId: null,
+    selectedMissileId: null,
     activeBuildMode: null,
     activeMissileKind: null,
     deployBatchSize: 3,

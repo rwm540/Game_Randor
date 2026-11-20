@@ -93,6 +93,20 @@ class GameAudio {
       audio.loop = true;
       audio.volume = 0.35;
       audio.preload = 'auto';
+      const retryPendingPlay = () => {
+        if (this.pendingMenuPlay && shouldPlayMenuBgm(this.currentPhase, this.muted) && audio.paused) {
+          audio
+            .play()
+            .then(() => {
+              this.pendingMenuPlay = false;
+            })
+            .catch(() => {
+              this.pendingMenuPlay = true;
+            });
+        }
+      };
+      audio.addEventListener('canplay', retryPendingPlay);
+      audio.addEventListener('canplaythrough', retryPendingPlay);
       this.menuAudio = audio;
     }
     return this.menuAudio;
@@ -113,6 +127,7 @@ class GameAudio {
 
     if (shouldPlayMenuBgm(phase, this.muted)) {
       if (menuAudio.paused) {
+        this.pendingMenuPlay = true;
         const playPromise = menuAudio.play();
         if (playPromise && typeof playPromise.then === 'function') {
           playPromise
@@ -120,10 +135,12 @@ class GameAudio {
               this.pendingMenuPlay = false;
             })
             .catch(() => {
-              // Browser blocked autoplay before first gesture; will start immediately on unlockFromGesture()
+              // Browser blocked autoplay before first gesture; unlocked immediately on user interaction or canplay
               this.pendingMenuPlay = true;
             });
         }
+      } else {
+        this.pendingMenuPlay = false;
       }
     } else {
       this.pendingMenuPlay = false;
@@ -150,15 +167,18 @@ class GameAudio {
     }
     if (shouldPlayMenuBgm(this.currentPhase, this.muted)) {
       const menuAudio = this.ensureMenuAudio();
-      if (menuAudio && (menuAudio.paused || this.pendingMenuPlay)) {
-        menuAudio
-          .play()
-          .then(() => {
-            this.pendingMenuPlay = false;
-          })
-          .catch(() => {
-            this.pendingMenuPlay = true;
-          });
+      if (menuAudio && menuAudio.paused) {
+        this.pendingMenuPlay = true;
+        const playPromise = menuAudio.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              this.pendingMenuPlay = false;
+            })
+            .catch(() => {
+              this.pendingMenuPlay = true;
+            });
+        }
       }
     }
   }

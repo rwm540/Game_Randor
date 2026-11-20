@@ -73,3 +73,23 @@ export function pickExplosionSfxSrc(
   const idx = Math.floor(clamped * pool.length);
   return pool[idx] ?? pool[0];
 }
+
+export function isWorldPointInCameraAudioZone(
+  x: number,
+  y: number,
+  camX: number,
+  camY: number,
+  zoom: number,
+  viewW: number,
+  viewH: number,
+  margin = 64
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  if (!Number.isFinite(viewW) || !Number.isFinite(viewH) || viewW <= 0 || viewH <= 0) {
+    return false;
+  }
+  const safeZoom = Math.max(0.2, zoom);
+  const halfW = viewW / (2 * safeZoom) + margin;
+  const halfH = viewH / (2 * safeZoom) + margin;
+  return Math.abs(x - camX) <= halfW && Math.abs(y - camY) <= halfH;
+}
