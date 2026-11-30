@@ -1,26 +1,18 @@
 import {
   BuildingKind,
-  CoinMarketState,
-  CoinPurchaseRecord,
   GameMode,
   MissileKind,
   ResourceNodeKind,
   Resources,
   UnitKind,
-  WalletProfile,
 } from './types';
 
 export const COIN_ICON_SRC = '/assets/aistudio/bronze-coin-dollar-icon_ec1c6843.svg';
-export const BASE_COIN_PRICE_USD = 0.5;
-export const MIN_COIN_PRICE_USD = 0.25;
-export const MAX_COIN_PRICE_USD = 0.5;
-export const MIN_LIVE_DEPOSIT_USD = 1;
-export const MAX_LIVE_DEPOSIT_USD = 1000;
 export const WORKERS_PER_FARM = 3;
 export const WORKERS_PER_QUARRY = 4;
 
 /**
- * Demo mode high-scale dollar pricing:
+ * In-game dollar pricing:
  * - Heavy Tank: $50,000
  * - Infantry units: $1,000 to $5,000
  */
@@ -34,24 +26,13 @@ export const DEMO_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
   tank: 50000,
 };
 
-/**
- * Live mode low-scale real-money dollar pricing (matches $1–$1,000 deposit scale):
- * - Heavy Tank: $100
- * - Infantry units: $5 to $50
- */
-export const LIVE_UNIT_DOLLAR_COSTS: Record<UnitKind, number> = {
-  rifle_scout: 5,
-  rifle_square: 15,
-  rifle_diamond: 30,
-  rifle_elite: 50,
-  flag_bearer: 35,
-  bomber: 65,
-  tank: 100,
-};
-
-export function getUnitDollarCost(kind: UnitKind, mode: GameMode): number {
-  return mode === 'demo' ? DEMO_UNIT_DOLLAR_COSTS[kind] : LIVE_UNIT_DOLLAR_COSTS[kind];
+export function getUnitDollarCost(kind: UnitKind, _mode: GameMode = 'demo'): number {
+  return DEMO_UNIT_DOLLAR_COSTS[kind];
 }
+
+export const FLAG_CASTLE_DOLLAR_COST = 15_000;
+export const FLAG_CASTLE_WOOD_COST = 80;
+export const FLAG_CASTLE_STONE_COST = 80;
 
 export const DEMO_BUILDING_DOLLAR_COSTS: Record<BuildingKind, number> = {
   castle: 0,
@@ -62,21 +43,11 @@ export const DEMO_BUILDING_DOLLAR_COSTS: Record<BuildingKind, number> = {
   quarry: 0,
   wall: 500,
   trench: 1000,
+  planted_flag: 0,
 };
 
-export const LIVE_BUILDING_DOLLAR_COSTS: Record<BuildingKind, number> = {
-  castle: 0,
-  house: 5,
-  apartment: 12,
-  barracks: 250,
-  farm: 0,
-  quarry: 0,
-  wall: 1,
-  trench: 2,
-};
-
-export function getBuildingDollarCost(kind: BuildingKind, mode: GameMode): number {
-  return mode === 'demo' ? DEMO_BUILDING_DOLLAR_COSTS[kind] : LIVE_BUILDING_DOLLAR_COSTS[kind];
+export function getBuildingDollarCost(kind: BuildingKind, _mode: GameMode = 'demo'): number {
+  return DEMO_BUILDING_DOLLAR_COSTS[kind];
 }
 
 export interface MissileBlueprint {
@@ -127,23 +98,9 @@ export const MISSILE_BLUEPRINTS: Record<MissileKind, MissileBlueprint> = {
   },
 };
 
-/**
- * Converts a real USD Polygon deposit ($1 to $1,000) into in-game dollars.
- * Formula: base coin value is $0.50 (so $10 = 20 coins), doubled in-game => 4x USD.
- * Example: $10 deposit => $40 Game $.
- */
-export function convertDepositUsdToGameDollars(depositUsd: number): number {
-  if (!Number.isFinite(depositUsd) || depositUsd <= 0) return 0;
-  const clamped = Math.max(MIN_LIVE_DEPOSIT_USD, Math.min(MAX_LIVE_DEPOSIT_USD, depositUsd));
-  return Math.round(clamped * 4 * 100) / 100;
-}
-
-export function formatGameDollars(amount: number, mode: GameMode = 'demo'): string {
+export function formatGameDollars(amount: number, _mode: GameMode = 'demo'): string {
   const val = Math.max(0, amount);
-  if (mode === 'demo' || val >= 100) {
-    return `$${Math.round(val).toLocaleString('en-US')}`;
-  }
-  return `$${val.toFixed(2)}`;
+  return `$${Math.round(val).toLocaleString('en-US')}`;
 }
 
 export interface ResourceMarketPrice {
@@ -152,47 +109,27 @@ export interface ResourceMarketPrice {
 }
 
 export function getSystemResourcePrices(
-  mode: GameMode,
+  _mode: GameMode = 'demo',
   tickSeed = 0
 ): Record<ResourceNodeKind, ResourceMarketPrice> {
   const waveA = Math.sin(tickSeed * 0.8 + 0.4) * 0.14;
   const waveB = Math.cos(tickSeed * 1.15) * 0.14;
-  if (mode === 'demo') {
-    return {
-      water: {
-        buyPerUnit: Math.max(1, Math.round(9 * (1 + waveA))),
-        sellPerUnit: Math.max(1, Math.round(7 * (1 + waveA))),
-      },
-      wheat: {
-        buyPerUnit: Math.max(1, Math.round(10 * (1 - waveB))),
-        sellPerUnit: Math.max(1, Math.round(8 * (1 - waveB))),
-      },
-      wood: {
-        buyPerUnit: Math.max(1, Math.round(12 * (1 + waveB))),
-        sellPerUnit: Math.max(1, Math.round(9 * (1 + waveB))),
-      },
-      stone: {
-        buyPerUnit: Math.max(1, Math.round(15 * (1 - waveA))),
-        sellPerUnit: Math.max(1, Math.round(11 * (1 - waveA))),
-      },
-    };
-  }
   return {
     water: {
-      buyPerUnit: Number((0.004 * (1 + waveA)).toFixed(3)),
-      sellPerUnit: Number((0.003 * (1 + waveA)).toFixed(3)),
+      buyPerUnit: Math.max(1, Math.round(9 * (1 + waveA))),
+      sellPerUnit: Math.max(1, Math.round(7 * (1 + waveA))),
     },
     wheat: {
-      buyPerUnit: Number((0.005 * (1 - waveB)).toFixed(3)),
-      sellPerUnit: Number((0.004 * (1 - waveB)).toFixed(3)),
+      buyPerUnit: Math.max(1, Math.round(10 * (1 - waveB))),
+      sellPerUnit: Math.max(1, Math.round(8 * (1 - waveB))),
     },
     wood: {
-      buyPerUnit: Number((0.006 * (1 + waveB)).toFixed(3)),
-      sellPerUnit: Number((0.004 * (1 + waveB)).toFixed(3)),
+      buyPerUnit: Math.max(1, Math.round(12 * (1 + waveB))),
+      sellPerUnit: Math.max(1, Math.round(9 * (1 + waveB))),
     },
     stone: {
-      buyPerUnit: Number((0.007 * (1 - waveA)).toFixed(3)),
-      sellPerUnit: Number((0.005 * (1 - waveA)).toFixed(3)),
+      buyPerUnit: Math.max(1, Math.round(15 * (1 - waveA))),
+      sellPerUnit: Math.max(1, Math.round(11 * (1 - waveA))),
     },
   };
 }
@@ -343,6 +280,22 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     woodPerSec: 0,
     stonePerSec: 0,
   },
+  planted_flag: {
+    kind: 'planted_flag',
+    labelFa: 'پرچم ثابت قلمرو',
+    labelEn: 'Planted Banner',
+    roleHint: 'تثبیت دائمی متراژ زمین تا زمان نابودی توسط دشمن',
+    woodCost: 0,
+    stoneCost: 0,
+    maxHp: 280,
+    width: 44,
+    height: 44,
+    popBonus: 0,
+    waterPerSec: 0,
+    wheatPerSec: 0,
+    woodPerSec: 0,
+    stonePerSec: 0,
+  },
 };
 
 export interface UnitBlueprint {
@@ -485,34 +438,6 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
   },
 };
 
-export interface CoinSupplyPack {
-  id: 'rations' | 'materials' | 'tank_squad';
-  labelFa: string;
-  roleHint: string;
-  coinCost: number;
-}
-
-export const COIN_SUPPLY_PACKS: CoinSupplyPack[] = [
-  {
-    id: 'rations',
-    labelFa: 'تدارکات آب و گندم',
-    roleHint: '+۱۴۰ آب و +۱۴۰ گندم فوری',
-    coinCost: 2,
-  },
-  {
-    id: 'materials',
-    labelFa: 'محموله چوب و سنگ',
-    roleHint: '+۱۲۰ چوب و +۱۲۰ سنگ ساخت‌وساز',
-    coinCost: 3,
-  },
-  {
-    id: 'tank_squad',
-    labelFa: 'اعزام تانک ویژه',
-    roleHint: 'احضار فوری ۱ تانک + ۲ تفنگدار',
-    coinCost: 5,
-  },
-];
-
 export function canAffordBuilding(
   resources: Resources,
   kind: BuildingKind,
@@ -596,84 +521,4 @@ export function computeRationEfficiency(resources: Resources, unitCount: number)
   const wheatRatio = Math.min(1, resources.wheat / requiredBuffer);
   const combined = (waterRatio + wheatRatio) * 0.5;
   return Number((0.55 + combined * 0.45).toFixed(2));
-}
-
-export function calculateNextCoinPrice(
-  currentPrice: number,
-  tickSeed: number
-): { nextPrice: number; discountPct: number; trend: 'down' | 'stable' | 'up' } {
-  const wave = Math.sin(tickSeed * 0.73) * 0.06 + Math.cos(tickSeed * 1.37) * 0.05;
-  const target = BASE_COIN_PRICE_USD - 0.11 + wave;
-  const blended = currentPrice * 0.55 + target * 0.45;
-  const clamped = Math.max(MIN_COIN_PRICE_USD, Math.min(MAX_COIN_PRICE_USD, blended));
-  const rounded = Math.round(clamped * 100) / 100;
-  const discountPct = Math.max(
-    0,
-    Math.round(((BASE_COIN_PRICE_USD - rounded) / BASE_COIN_PRICE_USD) * 100)
-  );
-  const diff = rounded - currentPrice;
-  const trend: 'down' | 'stable' | 'up' =
-    diff < -0.005 ? 'down' : diff > 0.005 ? 'up' : 'stable';
-  return { nextPrice: rounded, discountPct, trend };
-}
-
-export function createInitialMarketState(seed = 1): CoinMarketState {
-  const first = calculateNextCoinPrice(BASE_COIN_PRICE_USD, seed);
-  return {
-    basePriceUsd: BASE_COIN_PRICE_USD,
-    currentPriceUsd: BASE_COIN_PRICE_USD,
-    discountPct: 0,
-    trend: 'down',
-    history: [BASE_COIN_PRICE_USD, first.nextPrice],
-    updatedAt: Date.now(),
-  };
-}
-
-export function calculateUsdCost(coins: number, pricePerCoinUsd: number): number {
-  if (!Number.isFinite(coins) || coins <= 0) return 0;
-  return Math.round(coins * pricePerCoinUsd * 100) / 100;
-}
-
-export function applyCoinPurchase(
-  profile: WalletProfile,
-  coinsToBuy: number,
-  pricePerCoinUsd: number
-): { updatedProfile: WalletProfile; receipt: CoinPurchaseRecord } {
-  const cleanCoins = Math.floor(coinsToBuy);
-  if (!Number.isFinite(cleanCoins) || cleanCoins <= 0) {
-    throw new Error('Coin amount must be a positive integer');
-  }
-  const totalUsd = calculateUsdCost(cleanCoins, pricePerCoinUsd);
-  const receipt: CoinPurchaseRecord = {
-    id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    coinsBought: cleanCoins,
-    pricePerCoinUsd,
-    totalUsd,
-    timestamp: new Date().toISOString(),
-  };
-  return {
-    updatedProfile: {
-      ...profile,
-      coinBalance: profile.coinBalance + cleanCoins,
-      totalUsdSpent: Math.round((profile.totalUsdSpent + totalUsd) * 100) / 100,
-      purchases: [receipt, ...profile.purchases].slice(0, 20),
-    },
-    receipt,
-  };
-}
-
-export function spendWalletCoins(
-  profile: WalletProfile,
-  coinCost: number
-): { ok: boolean; updatedProfile: WalletProfile } {
-  if (coinCost <= 0 || profile.coinBalance < coinCost) {
-    return { ok: false, updatedProfile: profile };
-  }
-  return {
-    ok: true,
-    updatedProfile: {
-      ...profile,
-      coinBalance: profile.coinBalance - coinCost,
-    },
-  };
 }

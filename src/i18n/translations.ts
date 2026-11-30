@@ -53,26 +53,6 @@ export interface TranslationBundle {
   demoUsernameLabel: string;
   demoEnemyLabel: string;
   startDemoBtn: string;
-  liveHeading: string;
-  liveBadge: string;
-  liveDepositLabel: string;
-  liveDepositHint: string;
-  liveConvertedDollars: string;
-  liveUsernameLabel: string;
-  connectWalletBtn: string;
-  depositAndEnterBtn: string;
-  enterLiveBtn: string;
-  multiplayerHeading: string;
-  multiplayerDesc: string;
-  createRoomBtn: string;
-  joinRoomBtn: string;
-  roomCodePlaceholder: string;
-  openRoomsTitle: string;
-  noOpenRooms: string;
-  playersInRoom: string;
-  startMultiplayerBtn: string;
-  leaveRoomBtn: string;
-  waitingHost: string;
   water: string;
   wheat: string;
   wood: string;
@@ -121,12 +101,9 @@ export interface TranslationBundle {
   statusDefeated: string;
   diplomacyLockedNotice: string;
   systemMarketTab: string;
-  p2pMarketTab: string;
   sellBtn: string;
   buyBtn: string;
-  postListingBtn: string;
   quantityLabel: string;
-  priceLabel: string;
   pauseTitle: string;
   resumeBtn: string;
   restartBtn: string;
@@ -143,11 +120,55 @@ export interface TranslationBundle {
   myCastle: string;
   toolCommand: string;
   toolPan: string;
+  plantedFlag: string;
+  plantFlagBtn: string;
+  buildCastleFromFlagBtn: string;
+  flagBearerSelectedLabel: string;
+  freeLabel: string;
+  walletBtn: string;
+  vaultBtn: string;
+  tournamentsBtn: string;
+  walletModalTitle: string;
+  connectMetaMask: string;
+  connectTrustWallet: string;
+  connectWalletConnect: string;
+  internalBalanceLabel: string;
+  depositTitle: string;
+  depositMinHint: string;
+  verifyDepositBtn: string;
+  sendUsdcDepositBtn: string;
+  withdrawTitle: string;
+  requestWithdrawBtn: string;
+  ledgerHistoryTitle: string;
+  previewTestnetCreditBtn: string;
+  disconnectWalletBtn: string;
+  vaultTitle: string;
+  p2pMarketTab: string;
+  p2pOnlyNotice: string;
+  sellInMarketBtn: string;
+  submitListingBtn: string;
+  cancelListingBtn: string;
+  buyFromPlayerBtn: string;
+  itemTypeCharacter: string;
+  itemTypeTank: string;
+  itemTypeCoins: string;
+  itemTypeSkin: string;
+  emptyVaultText: string;
+  emptyMarketText: string;
+  sellerLabel: string;
+  tournamentsSectionTitle: string;
+  tournamentsMinPlayersRule: string;
+  tournamentPanelLabel: string;
+  entryFeeLabel: string;
+  participantsCountLabel: string;
+  prizePoolLabel: string;
+  registerTournamentBtn: string;
+  registeredBadge: string;
 }
 
 const FA: TranslationBundle = {
   brandTitle: 'رندور · Randor RTS',
-  brandSubtitle: 'RANDOR · MULTIPLAYER & WEB3 2D STRATEGY',
+  brandSubtitle: 'RANDOR · 2D REAL-TIME STRATEGY',
   breathingTag: 'توسعه و استراتژی فوری',
   hardTag: 'درجه سختی ثابت: سخت · جنگ آزاد',
   platformTag: 'موبایل و وب',
@@ -157,33 +178,13 @@ const FA: TranslationBundle = {
   diffNormal: 'متعادل',
   diffHard: 'سخت',
   diffBrutal: 'بسیار سخت',
-  demoHeading: '۱. حالت دمو (نمایشی)',
-  demoBadge: 'رایگان · اقتصاد کلان ($50,000 تانک)',
+  demoHeading: 'تنظیمات نبرد تک‌نفره',
+  demoBadge: 'اقتصاد کلان ($50,000 تانک)',
   demoDesc:
-    'بدون نیاز به کیف پول. تانک $50,000 و نیروها $1,000 تا $5,000 قیمت دارند. دیوار، سنگر جبهه، موشک‌های بالستیک و تجارت آزاد فعال است.',
+    'تانک $50,000 و نیروها $1,000 تا $5,000 قیمت دارند. دیوار ۳بعدی، سنگر جبهه، موشک‌های بالستیک، دیپلماسی و تجارت آزاد در دسترس است.',
   demoUsernameLabel: 'نام کاربری فرمانده',
   demoEnemyLabel: 'تعداد قلعه‌های دشمن (۱ تا ۱۲)',
-  startDemoBtn: 'شروع دمو',
-  liveHeading: '۲. حالت لایو (Polygon · واریز 1$ تا 1000$)',
-  liveBadge: '2x Game $ ($10 → $40)',
-  liveDepositLabel: 'مبلغ واریز دلاری (۱ تا ۱۰۰۰ دلار)',
-  liveDepositHint: 'تبدیل ۲ برابری داخل بازی (مثال: ۱۰ دلار واریز = ۴۰ دلار داخل بازی)',
-  liveConvertedDollars: 'دلار دریافتی داخل بازی:',
-  liveUsernameLabel: 'نام کاربری فرمانده (لایو)',
-  connectWalletBtn: 'اتصال کیف پول',
-  depositAndEnterBtn: 'تایید واریز و ورود به حالت لایو',
-  enterLiveBtn: 'ورود به نبرد لایو',
-  multiplayerHeading: '۳. اتاق چندنفره آنلاین (Multiplayer · دمو و لایو)',
-  multiplayerDesc: 'چند بازیکن واقعی هم‌زمان روی یک نقشه با دشمنان هوش مصنوعی، صلح و بازار P2P.',
-  createRoomBtn: 'ساخت اتاق چندنفره',
-  joinRoomBtn: 'ورود با کد اتاق',
-  roomCodePlaceholder: 'کد اتاق (مثلاً RND482)',
-  openRoomsTitle: 'اتاق‌های فعال:',
-  noOpenRooms: 'هنوز اتاق فعالی نیست؛ اولین اتاق را بسازید.',
-  playersInRoom: 'بازیکنان حاضر در اتاق:',
-  startMultiplayerBtn: 'شروع نبرد چندنفره',
-  leaveRoomBtn: 'خروج از اتاق',
-  waitingHost: 'در انتظار شروع توسط میزبان اتاق...',
+  startDemoBtn: 'شروع نبرد',
   water: 'آب',
   wheat: 'گندم',
   wood: 'چوب',
@@ -219,7 +220,7 @@ const FA: TranslationBundle = {
   diplomacyBtn: 'صلح و پیمان',
   marketBtn: 'بازار منابع',
   diplomacyTitle: 'دیپلماسی، صلح زمان‌دار و هم‌پیمانی',
-  marketTitle: 'بازار آزاد (سیستم و معامله بین بازیکنان)',
+  marketTitle: 'بازار آزاد منابع',
   timedPeace: 'صلح زمان‌دار (۱ تا ۱۰ دقیقه)',
   permanentAlliance: 'پیمان هم‌پیمانی دائمی',
   breakPact: 'فسخ قرارداد',
@@ -233,12 +234,9 @@ const FA: TranslationBundle = {
   diplomacyLockedNotice:
     'تنها ۲ فرمانده در میدان نبرد باقی مانده‌اند! تمامی پیمان‌ها به‌طور کامل فسخ شدند و تا پیروزی یک نفر، امکان عقد قرارداد جدید وجود ندارد.',
   systemMarketTab: 'معامله با سیستم',
-  p2pMarketTab: 'بازار بین بازیکنان (P2P)',
   sellBtn: 'فروش به سیستم',
   buyBtn: 'خرید از سیستم',
-  postListingBtn: 'ثبت آگهی فروش برای بازیکنان',
   quantityLabel: 'تعداد',
-  priceLabel: 'قیمت ($)',
   pauseTitle: 'نبرد متوقف شد',
   resumeBtn: 'ادامه نبرد',
   restartBtn: 'شروع مجدد نقشه',
@@ -255,11 +253,55 @@ const FA: TranslationBundle = {
   myCastle: 'قلعه من',
   toolCommand: 'فرمان',
   toolPan: 'نقشه',
+  plantedFlag: 'پرچم ثابت',
+  plantFlagBtn: 'کاشت پرچم (تثبیت متراژ)',
+  buildCastleFromFlagBtn: 'ساخت قلعه',
+  flagBearerSelectedLabel: 'پرچمدار',
+  freeLabel: 'رایگان',
+  walletBtn: 'کیف پول',
+  vaultBtn: 'مخزن',
+  tournamentsBtn: 'مسابقات',
+  walletModalTitle: 'کیف پول وب۳ و موجودی داخل بازی',
+  connectMetaMask: 'متاماسک',
+  connectTrustWallet: 'تراست ولت',
+  connectWalletConnect: 'ولت‌کانکت',
+  internalBalanceLabel: 'موجودی داخل بازی',
+  depositTitle: 'شارژ کیف پول (حداقل $5)',
+  depositMinHint: 'واریز با Polygon USDC از طریق متاماسک، تراست ولت یا ولت‌کانکت (حداقل ۵ دلار).',
+  verifyDepositBtn: 'ثبت و تایید تراکنش واریز',
+  sendUsdcDepositBtn: 'ارسال مستقیم $USDC روی پالیگان',
+  withdrawTitle: 'برداشت جایزه ($1 تا $2,000 در روز)',
+  requestWithdrawBtn: 'ثبت درخواست برداشت',
+  ledgerHistoryTitle: 'دفتر کل تراکنش‌ها',
+  previewTestnetCreditBtn: 'شارژ تستی $100 (محیط پیش‌نمایش)',
+  disconnectWalletBtn: 'قطع اتصال',
+  vaultTitle: 'مخزن آیتم‌ها',
+  p2pMarketTab: 'مارکت بازیکنان (P2P)',
+  p2pOnlyNotice: 'معاملات مارکت منحصراً بین بازیکنان واقعی انجام می‌شود؛ هیچ فروش سیستمی یا ربات وجود ندارد.',
+  sellInMarketBtn: 'فروش در مارکت',
+  submitListingBtn: 'ثبت آگهی فروش',
+  cancelListingBtn: 'لغو فروش',
+  buyFromPlayerBtn: 'خرید از بازیکن',
+  itemTypeCharacter: 'کاراکتر',
+  itemTypeTank: 'تانک',
+  itemTypeCoins: 'سکه داخل بازی',
+  itemTypeSkin: 'نشان و پرچم',
+  emptyVaultText: 'برای مشاهده مخزن دارایی‌ها، ابتدا کیف پول خود را متصل کنید.',
+  emptyMarketText: 'در حال حاضر آگهی فعالی از بازیکنان در مارکت وجود ندارد.',
+  sellerLabel: 'فروشنده',
+  tournamentsSectionTitle: 'مسابقات رسمی رندور (۵ پنل رقابتی)',
+  tournamentsMinPlayersRule: 'حداقل ۵۰۰ شرکت‌کننده در هر پنل — اگر تا پایان مهلت ثبت‌نام به ۵۰۰ نفر نرسد، ورودی به‌صورت خودکار به کیف پول شما برمی‌گردد.',
+  tournamentPanelLabel: 'پنل',
+  entryFeeLabel: 'ورودی',
+  participantsCountLabel: 'شرکت‌کنندگان',
+  prizePoolLabel: 'مجموع جوایز',
+  registerTournamentBtn: 'پرداخت ورودی و ثبت‌نام',
+  registeredBadge: 'ثبت‌نام شده',
 };
 
 const EN: TranslationBundle = {
   brandTitle: 'Randor · 2D RTS',
-  brandSubtitle: 'RANDOR · MULTIPLAYER & WEB3 2D STRATEGY',
+  brandSubtitle: 'RANDOR · 2D REAL-TIME STRATEGY',
   breathingTag: 'Economy & Strategy',
   hardTag: 'Fixed Hard · Free-for-All',
   platformTag: 'Mobile & Web',
@@ -269,33 +311,13 @@ const EN: TranslationBundle = {
   diffNormal: 'Normal',
   diffHard: 'Hard',
   diffBrutal: 'Brutal',
-  demoHeading: '1. Demo Mode (Exhibition)',
-  demoBadge: 'Free · High-Scale ($50,000 Tank)',
+  demoHeading: 'Single-Player Battle Setup',
+  demoBadge: 'High-Scale Economy ($50,000 Tank)',
   demoDesc:
-    'No wallet needed. Tanks cost $50,000 and troops cost $1,000–$5,000. Build 3D walls, sandbag trenches, launch strategic missiles, and trade freely.',
+    'Tanks cost $50,000 and troops cost $1,000–$5,000. Build 3D walls, sandbag trenches, launch strategic missiles, and trade resources freely.',
   demoUsernameLabel: 'Commander Username',
   demoEnemyLabel: 'Enemy Castles (1 to 12)',
-  startDemoBtn: 'Launch Demo',
-  liveHeading: '2. Live Mode (Polygon · $1 to $1,000)',
-  liveBadge: '2x Game $ ($10 → $40)',
-  liveDepositLabel: 'Deposit Amount ($1 – $1,000 USD)',
-  liveDepositHint: 'Doubled game-dollar conversion (e.g., $10 USD → $40 Game $)',
-  liveConvertedDollars: 'In-Game Dollars Credited:',
-  liveUsernameLabel: 'Live Commander Username',
-  connectWalletBtn: 'Connect Wallet',
-  depositAndEnterBtn: 'Verify Deposit & Enter Live',
-  enterLiveBtn: 'Enter Live Battle',
-  multiplayerHeading: '3. Multiplayer Arena (Demo & Live)',
-  multiplayerDesc: 'Real WebSocket shared battlefield with multiple commanders, AI rivals, treaties & P2P market.',
-  createRoomBtn: 'Create Room',
-  joinRoomBtn: 'Join Room',
-  roomCodePlaceholder: 'Room Code (e.g. RND482)',
-  openRoomsTitle: 'Active Rooms:',
-  noOpenRooms: 'No open rooms yet — create one!',
-  playersInRoom: 'Commanders in Room:',
-  startMultiplayerBtn: 'Start Multiplayer Match',
-  leaveRoomBtn: 'Leave Room',
-  waitingHost: 'Waiting for host to launch...',
+  startDemoBtn: 'Start Battle',
   water: 'Water',
   wheat: 'Wheat',
   wood: 'Wood',
@@ -331,7 +353,7 @@ const EN: TranslationBundle = {
   diplomacyBtn: 'Diplomacy',
   marketBtn: 'Market',
   diplomacyTitle: 'Diplomacy, Timed Peace & Permanent Alliances',
-  marketTitle: 'Resource Market (System & Player-to-Player)',
+  marketTitle: 'Resource Market',
   timedPeace: 'Timed Peace (1–10 min)',
   permanentAlliance: 'Permanent Alliance',
   breakPact: 'Break Pact',
@@ -345,12 +367,9 @@ const EN: TranslationBundle = {
   diplomacyLockedNotice:
     'Final Duel (2 Survivors Left): All treaties are completely dissolved and new pacts are locked until 1 commander remains.',
   systemMarketTab: 'System Exchange',
-  p2pMarketTab: 'Player Market (P2P)',
   sellBtn: 'Sell to System',
   buyBtn: 'Buy from System',
-  postListingBtn: 'Post Player Offer',
   quantityLabel: 'Qty',
-  priceLabel: 'Price ($)',
   pauseTitle: 'Match Paused',
   resumeBtn: 'Resume',
   restartBtn: 'New Procedural Map',
@@ -367,12 +386,56 @@ const EN: TranslationBundle = {
   myCastle: 'My Castle',
   toolCommand: 'Order',
   toolPan: 'Pan',
+  plantedFlag: 'Planted Flag',
+  plantFlagBtn: 'Plant Flag (Lock Land)',
+  buildCastleFromFlagBtn: 'Build Castle',
+  flagBearerSelectedLabel: 'Flag Bearer',
+  freeLabel: 'Free',
+  walletBtn: 'Wallet',
+  vaultBtn: 'Vault',
+  tournamentsBtn: 'Tournaments',
+  walletModalTitle: 'Web3 Wallet & In-Game Balance',
+  connectMetaMask: 'MetaMask',
+  connectTrustWallet: 'Trust Wallet',
+  connectWalletConnect: 'WalletConnect',
+  internalBalanceLabel: 'In-Game Balance',
+  depositTitle: 'Top Up Wallet (Min $5)',
+  depositMinHint: 'Charge via Polygon USDC using MetaMask, Trust Wallet, or WalletConnect ($5 minimum).',
+  verifyDepositBtn: 'Verify Deposit TxHash',
+  sendUsdcDepositBtn: 'Send USDC on Polygon',
+  withdrawTitle: 'Withdraw ($1–$2,000 / day)',
+  requestWithdrawBtn: 'Request Withdrawal',
+  ledgerHistoryTitle: 'Append-Only Ledger',
+  previewTestnetCreditBtn: 'Preview Testnet +$100 Credit',
+  disconnectWalletBtn: 'Disconnect',
+  vaultTitle: 'Player Vault',
+  p2pMarketTab: 'Player Market (P2P)',
+  p2pOnlyNotice: 'Trades happen strictly player-to-player (P2P). Zero bots or house listings.',
+  sellInMarketBtn: 'Sell in Market',
+  submitListingBtn: 'Post Listing',
+  cancelListingBtn: 'Cancel Listing',
+  buyFromPlayerBtn: 'Buy from Player',
+  itemTypeCharacter: 'Character',
+  itemTypeTank: 'Tank',
+  itemTypeCoins: 'In-Game Coins',
+  itemTypeSkin: 'Crest / Skin',
+  emptyVaultText: 'Connect your wallet first to load your owned characters, tanks, and coin packs.',
+  emptyMarketText: 'No active player listings right now.',
+  sellerLabel: 'Seller',
+  tournamentsSectionTitle: 'Official Randor Tournaments (5 Panels)',
+  tournamentsMinPlayersRule: 'Minimum 500 participants per panel — if registration closes under 500 entrants, all entry fees refund automatically.',
+  tournamentPanelLabel: 'Panel',
+  entryFeeLabel: 'Entry Fee',
+  participantsCountLabel: 'Participants',
+  prizePoolLabel: 'Prize Pool',
+  registerTournamentBtn: 'Pay Entry & Join',
+  registeredBadge: 'Registered',
 };
 
 const RU: TranslationBundle = {
   ...EN,
   brandTitle: 'Randor · Стратегия 2D',
-  brandSubtitle: 'RANDOR · МУЛЬТИПЛЕЕР И WEB3 2D RTS',
+  brandSubtitle: 'RANDOR · 2D RTS',
   breathingTag: 'Экономика и стратегия',
   hardTag: 'Фикс. сложность: Сложно',
   platformTag: 'Телефон и ПК',
@@ -382,31 +445,12 @@ const RU: TranslationBundle = {
   diffNormal: 'Обычная',
   diffHard: 'Сложная',
   diffBrutal: 'Брутальная',
-  demoHeading: '1. Демо-режим',
-  demoBadge: 'Бесплатно · Танк $50,000',
-  demoDesc: 'Без кошелька. Танк $50,000, войска $1,000–$5,000. Враги воюют друг с другом, заключают перемирия и торгуют на рынке.',
+  demoHeading: 'Настройка одиночного боя',
+  demoBadge: 'Танк $50,000',
+  demoDesc: 'Танк $50,000, войска $1,000–$5,000. Враги воюют друг с другом, заключают перемирия и торгуют на рынке.',
   demoUsernameLabel: 'Имя командира',
   demoEnemyLabel: 'Замки врагов (1–12)',
-  startDemoBtn: 'Начать демо',
-  liveHeading: '2. Live-режим (Polygon · $1–$1,000)',
-  liveBadge: '2x Игровые $ ($10 → $40)',
-  liveDepositLabel: 'Сумма депозита ($1 – $1,000 USD)',
-  liveDepositHint: 'Двойная конвертация в игре ($10 → $40 игровых $)',
-  liveConvertedDollars: 'Игровых $ на счёт:',
-  liveUsernameLabel: 'Имя командира (Live)',
-  connectWalletBtn: 'Подключить кошелёк',
-  depositAndEnterBtn: 'Подтвердить депозит и войти',
-  enterLiveBtn: 'Войти в Live-бой',
-  multiplayerHeading: '3. Мультиплеер (Демо и Live)',
-  multiplayerDesc: 'Несколько реальных игроков на одной карте, договоры и P2P-рынок.',
-  createRoomBtn: 'Создать комнату',
-  joinRoomBtn: 'Войти по коду',
-  openRoomsTitle: 'Активные комнаты:',
-  noOpenRooms: 'Нет открытых комнат — создайте первую!',
-  playersInRoom: 'Игроки в комнате:',
-  startMultiplayerBtn: 'Начать сетевой бой',
-  leaveRoomBtn: 'Выйти',
-  waitingHost: 'Ожидание хоста...',
+  startDemoBtn: 'Начать бой',
   water: 'Вода',
   wheat: 'Зерно',
   wood: 'Дерево',
@@ -442,7 +486,7 @@ const RU: TranslationBundle = {
   diplomacyBtn: 'Мир / Союз',
   marketBtn: 'Рынок',
   diplomacyTitle: 'Дипломатия, мир до 10 мин и союз',
-  marketTitle: 'Рынок ресурсов (система и игроки)',
+  marketTitle: 'Рынок ресурсов',
   timedPeace: 'Временный мир (1–10 мин)',
   permanentAlliance: 'Постоянный союз',
   breakPact: 'Расторгнуть',
@@ -456,12 +500,9 @@ const RU: TranslationBundle = {
   diplomacyLockedNotice:
     'Финальная дуэль (осталось 2): все договоры полностью расторгнуты, новые пакты невозможны до победы одного командира.',
   systemMarketTab: 'Системный рынок',
-  p2pMarketTab: 'Рынок игроков (P2P)',
   sellBtn: 'Продать',
   buyBtn: 'Купить',
-  postListingBtn: 'Выставить лот',
   quantityLabel: 'Кол-во',
-  priceLabel: 'Цена ($)',
   pauseTitle: 'Пауза',
   resumeBtn: 'Продолжить',
   restartBtn: 'Новая карта',
@@ -478,12 +519,20 @@ const RU: TranslationBundle = {
   myCastle: 'Мой замок',
   toolCommand: 'Приказ',
   toolPan: 'Обзор',
+  plantedFlag: 'Установленное знамя',
+  plantFlagBtn: 'Водрузить знамя (фикс. земли)',
+  buildCastleFromFlagBtn: 'Построить замок',
+  flagBearerSelectedLabel: 'Знаменосец',
+  freeLabel: 'Бесплатно',
+  walletBtn: 'Кошелёк',
+  vaultBtn: 'Хранилище',
+  tournamentsBtn: 'Турниры',
 };
 
 const UK: TranslationBundle = {
   ...EN,
   brandTitle: 'Randor · Стратегія 2D',
-  brandSubtitle: 'RANDOR · МУЛЬТИПЛЕЄР ТА WEB3 2D RTS',
+  brandSubtitle: 'RANDOR · 2D RTS',
   breathingTag: 'Економіка та стратегія',
   hardTag: 'Фікс. складність: Складна',
   platformTag: 'Телефон і ПК',
@@ -493,31 +542,12 @@ const UK: TranslationBundle = {
   diffNormal: 'Звичайна',
   diffHard: 'Складна',
   diffBrutal: 'Брутальна',
-  demoHeading: '1. Демо-режим',
-  demoBadge: 'Безкоштовно · Танк $50,000',
-  demoDesc: 'Без гаманця. Танк $50,000, бійці $1,000–$5,000. Вороги воюють між собою, укладають мир та торгують.',
+  demoHeading: 'Налаштування одиночного бою',
+  demoBadge: 'Танк $50,000',
+  demoDesc: 'Танк $50,000, бійці $1,000–$5,000. Вороги воюють між собою, укладають мир та торгують.',
   demoUsernameLabel: 'Ім’я командира',
   demoEnemyLabel: 'Замки ворогів (1–12)',
-  startDemoBtn: 'Почати демо',
-  liveHeading: '2. Live-режим (Polygon · $1–$1,000)',
-  liveBadge: '2x Ігрові $ ($10 → $40)',
-  liveDepositLabel: 'Сума депозиту ($1 – $1,000 USD)',
-  liveDepositHint: 'Подвійна конвертація у грі ($10 → $40 ігрових $)',
-  liveConvertedDollars: 'Ігрових $ у грі:',
-  liveUsernameLabel: 'Ім’я командира (Live)',
-  connectWalletBtn: 'Підключити гаманець',
-  depositAndEnterBtn: 'Підтвердити і увійти',
-  enterLiveBtn: 'Увійти в Live-бій',
-  multiplayerHeading: '3. Мультиплеєр (Демо та Live)',
-  multiplayerDesc: 'Кілька реальних гравців на одній мапі, перемир’я та P2P-ринок.',
-  createRoomBtn: 'Створити кімнату',
-  joinRoomBtn: 'Увійти за кодом',
-  openRoomsTitle: 'Активні кімнати:',
-  noOpenRooms: 'Відкритих кімнат ще немає — створіть першу!',
-  playersInRoom: 'Гравці у кімнаті:',
-  startMultiplayerBtn: 'Почати мережевий бій',
-  leaveRoomBtn: 'Вийти',
-  waitingHost: 'Очікування хоста...',
+  startDemoBtn: 'Почати бій',
   water: 'Вода',
   wheat: 'Зерно',
   wood: 'Дерево',
@@ -553,7 +583,7 @@ const UK: TranslationBundle = {
   diplomacyBtn: 'Мир / Союз',
   marketBtn: 'Ринок',
   diplomacyTitle: 'Дипломатія, мир до 10 хв і союз',
-  marketTitle: 'Ринок ресурсів (система та гравці)',
+  marketTitle: 'Ринок ресурсів',
   timedPeace: 'Тимчасовий мир (1–10 хв)',
   permanentAlliance: 'Постійний союз',
   breakPact: 'Розірвати договір',
@@ -567,12 +597,9 @@ const UK: TranslationBundle = {
   diplomacyLockedNotice:
     'Фінальна дуель (залишилось 2): усі договори повністю розірвано, нові пакти неможливі до перемоги одного командира.',
   systemMarketTab: 'Системний ринок',
-  p2pMarketTab: 'Ринок гравців (P2P)',
   sellBtn: 'Продати',
   buyBtn: 'Купити',
-  postListingBtn: 'Розмістити лот',
   quantityLabel: 'К-сть',
-  priceLabel: 'Ціна ($)',
   pauseTitle: 'Пауза',
   resumeBtn: 'Продовжити',
   restartBtn: 'Нова мапа',
@@ -589,12 +616,20 @@ const UK: TranslationBundle = {
   myCastle: 'Мій замок',
   toolCommand: 'Наказ',
   toolPan: 'Мапа',
+  plantedFlag: 'Встановлений прапор',
+  plantFlagBtn: 'Встановити прапор (фікс. землі)',
+  buildCastleFromFlagBtn: 'Побудувати замок',
+  flagBearerSelectedLabel: 'Прапороносець',
+  freeLabel: 'Безкоштовно',
+  walletBtn: 'Гаманець',
+  vaultBtn: 'Сховище',
+  tournamentsBtn: 'Турніри',
 };
 
 const ZH: TranslationBundle = {
   ...EN,
   brandTitle: 'Randor · 即时战略 2D',
-  brandSubtitle: 'RANDOR · 多人联机与 WEB3 2D RTS',
+  brandSubtitle: 'RANDOR · 2D RTS',
   breathingTag: '即时经济战略',
   hardTag: '固定困难 · 全员混战',
   platformTag: '手机与网页',
@@ -604,32 +639,12 @@ const ZH: TranslationBundle = {
   diffNormal: '标准',
   diffHard: '困难',
   diffBrutal: '残酷',
-  demoHeading: '1. 演示模式 (Demo)',
-  demoBadge: '免费 · 大额经济 ($50,000 坦克)',
-  demoDesc: '无需钱包。坦克 $50,000，士兵 $1,000–$5,000。敌军采用随机战略互相攻击，并可签约停战或自由交易。',
+  demoHeading: '单人战役设置',
+  demoBadge: '大额经济 ($50,000 坦克)',
+  demoDesc: '坦克 $50,000，士兵 $1,000–$5,000。敌军采用随机战略互相攻击，并可签约停战或自由交易。',
   demoUsernameLabel: '指挥官名称',
   demoEnemyLabel: '敌方城堡数量 (1–12)',
-  startDemoBtn: '开始演示',
-  liveHeading: '2. 实战模式 (Polygon · $1–$1,000)',
-  liveBadge: '双倍游戏币 ($10 → $40)',
-  liveDepositLabel: '充值金额 ($1 – $1,000 USD)',
-  liveDepositHint: '游戏内双倍兑换（例如充值 $10 → 获得 $40 游戏币）',
-  liveConvertedDollars: '到账游戏美元：',
-  liveUsernameLabel: '实战指挥官名',
-  connectWalletBtn: '连接钱包',
-  depositAndEnterBtn: '确认充值并进入实战',
-  enterLiveBtn: '进入实战',
-  multiplayerHeading: '3. 多人联机战场 (支持 Demo 与 Live)',
-  multiplayerDesc: '多名真实玩家在同一地图实时对战、缔结和平与 P2P 市场交易。',
-  createRoomBtn: '创建房间',
-  joinRoomBtn: '输入房号加入',
-  roomCodePlaceholder: '房间代码 (如 RND482)',
-  openRoomsTitle: '在线房间：',
-  noOpenRooms: '暂无公开房间，快来创建吧！',
-  playersInRoom: '房间玩家：',
-  startMultiplayerBtn: '开始多人对战',
-  leaveRoomBtn: '离开房间',
-  waitingHost: '等待房主开始...',
+  startDemoBtn: '开始战斗',
   water: '水',
   wheat: '小麦',
   wood: '木材',
@@ -665,7 +680,7 @@ const ZH: TranslationBundle = {
   diplomacyBtn: '外交条约',
   marketBtn: '资源市场',
   diplomacyTitle: '外交：限时停战(最长10分钟)与永久同盟',
-  marketTitle: '资源市场（系统兑换 & 玩家 P2P）',
+  marketTitle: '资源市场',
   timedPeace: '限时和平 (1–10分钟)',
   permanentAlliance: '永久同盟条约',
   breakPact: '废除条约',
@@ -679,12 +694,9 @@ const ZH: TranslationBundle = {
   diplomacyLockedNotice:
     '最终对决（仅剩2名指挥官）：所有条约已彻底废除，无法签订新条约，直至仅剩最后1位胜利者。',
   systemMarketTab: '系统交易所',
-  p2pMarketTab: '玩家市场 (P2P)',
   sellBtn: '卖给系统',
   buyBtn: '向系统购买',
-  postListingBtn: '发布玩家挂单',
   quantityLabel: '数量',
-  priceLabel: '价格 ($)',
   pauseTitle: '游戏暂停',
   resumeBtn: '继续',
   restartBtn: '生成新地图',
@@ -701,12 +713,20 @@ const ZH: TranslationBundle = {
   myCastle: '主堡',
   toolCommand: '指令',
   toolPan: '移动',
+  plantedFlag: '固定战旗',
+  plantFlagBtn: '插旗固定领土',
+  buildCastleFromFlagBtn: '建造城堡',
+  flagBearerSelectedLabel: '旗手',
+  freeLabel: '免费',
+  walletBtn: '钱包',
+  vaultBtn: '仓库',
+  tournamentsBtn: '锦标赛',
 };
 
 const JA: TranslationBundle = {
   ...EN,
   brandTitle: 'Randor · 2D戦略RTS',
-  brandSubtitle: 'RANDOR · マルチプレイ & WEB3 2D RTS',
+  brandSubtitle: 'RANDOR · 2D RTS',
   breathingTag: '即時経済・戦略',
   hardTag: '固定ハード · 全員乱戦',
   platformTag: 'モバイル & Web',
@@ -716,31 +736,12 @@ const JA: TranslationBundle = {
   diffNormal: '標準',
   diffHard: 'ハード',
   diffBrutal: 'ブルータル',
-  demoHeading: '1. デモモード',
-  demoBadge: '無料 · 戦車 $50,000',
-  demoDesc: 'ウォレット不要。戦車 $50,000、歩兵 $1,000–$5,000。敵同士も交戦し、和平条約や市場取引が可能です。',
+  demoHeading: 'シングルプレイヤー戦設定',
+  demoBadge: '戦車 $50,000',
+  demoDesc: '戦車 $50,000、歩兵 $1,000–$5,000。敵同士も交戦し、和平条約や市場取引が可能です。',
   demoUsernameLabel: '司令官名',
   demoEnemyLabel: '敵城の数 (1–12)',
-  startDemoBtn: 'デモ開始',
-  liveHeading: '2. ライブモード (Polygon · $1–$1,000)',
-  liveBadge: '2倍ゲーム$ ($10 → $40)',
-  liveDepositLabel: '入金額 ($1 – $1,000 USD)',
-  liveDepositHint: 'ゲーム内で2倍変換（例: $10入金 → ゲーム内 $40）',
-  liveConvertedDollars: 'ゲーム内付与額：',
-  liveUsernameLabel: 'ライブ司令官名',
-  connectWalletBtn: 'ウォレット接続',
-  depositAndEnterBtn: '入金確認して参戦',
-  enterLiveBtn: 'ライブ戦へ',
-  multiplayerHeading: '3. マルチプレイ (デモ & ライブ)',
-  multiplayerDesc: '複数プレイヤーが同じ戦場で同時対戦、外交条約、P2P市場取引。',
-  createRoomBtn: 'ルーム作成',
-  joinRoomBtn: 'コードで参加',
-  openRoomsTitle: '公開ルーム：',
-  noOpenRooms: 'ルームがありません。新しく作成しましょう！',
-  playersInRoom: '参加プレイヤー：',
-  startMultiplayerBtn: 'マルチ対戦開始',
-  leaveRoomBtn: '退出',
-  waitingHost: 'ホストの開始待ち...',
+  startDemoBtn: '出撃する',
   water: '水',
   wheat: '小麦',
   wood: '木材',
@@ -776,7 +777,7 @@ const JA: TranslationBundle = {
   diplomacyBtn: '和平・同盟',
   marketBtn: '資源市場',
   diplomacyTitle: '外交（最大10分停戦・恒久同盟）',
-  marketTitle: '資源市場（システム & プレイヤー間取引）',
+  marketTitle: '資源市場',
   timedPeace: '期限付き停戦 (1–10分)',
   permanentAlliance: '恒久同盟契約',
   breakPact: '条約破棄',
@@ -790,12 +791,9 @@ const JA: TranslationBundle = {
   diplomacyLockedNotice:
     '最終決戦（残り2名）：すべての条約は完全に破棄され、最後の1名になるまで新規契約は結べません。',
   systemMarketTab: 'システム取引',
-  p2pMarketTab: 'プレイヤー市場 (P2P)',
   sellBtn: '売却',
   buyBtn: '購入',
-  postListingBtn: '出品する',
   quantityLabel: '数量',
-  priceLabel: '価格 ($)',
   pauseTitle: '一時停止',
   resumeBtn: '再開',
   restartBtn: '新しいマップ',
@@ -812,12 +810,20 @@ const JA: TranslationBundle = {
   myCastle: '自城',
   toolCommand: '指令',
   toolPan: '視点',
+  plantedFlag: '固定軍旗',
+  plantFlagBtn: '軍旗を立てる（領土固定）',
+  buildCastleFromFlagBtn: '城を建設',
+  flagBearerSelectedLabel: '旗手',
+  freeLabel: '無料',
+  walletBtn: 'ウォレット',
+  vaultBtn: '保管庫',
+  tournamentsBtn: '大会',
 };
 
 const DE: TranslationBundle = {
   ...EN,
   brandTitle: 'Randor · 2D Strategie',
-  brandSubtitle: 'RANDOR · MULTIPLAYER & WEB3 2D RTS',
+  brandSubtitle: 'RANDOR · 2D RTS',
   breathingTag: 'Wirtschaft & Strategie',
   hardTag: 'Fest: Schwer · Jeder vs Jeden',
   platformTag: 'Mobil & Web',
@@ -827,31 +833,12 @@ const DE: TranslationBundle = {
   diffNormal: 'Normal',
   diffHard: 'Schwer',
   diffBrutal: 'Brutal',
-  demoHeading: '1. Demo-Modus',
-  demoBadge: 'Gratis · Panzer $50.000',
-  demoDesc: 'Ohne Wallet. Panzer $50.000, Truppen $1.000–$5.000. Gegner kämpfen untereinander, schließen Frieden & handeln.',
+  demoHeading: 'Einzelspieler-Gefecht',
+  demoBadge: 'Panzer $50.000',
+  demoDesc: 'Panzer $50.000, Truppen $1.000–$5.000. Gegner kämpfen untereinander, schließen Frieden & handeln.',
   demoUsernameLabel: 'Kommandanten-Name',
   demoEnemyLabel: 'Feindliche Burgen (1–12)',
-  startDemoBtn: 'Demo starten',
-  liveHeading: '2. Live-Modus (Polygon · $1–$1.000)',
-  liveBadge: '2x Spiel-$ ($10 → $40)',
-  liveDepositLabel: 'Einzahlung ($1 – $1.000 USD)',
-  liveDepositHint: 'Doppelte Spielwährung ($10 Einzahlung → $40 Spiel-$)',
-  liveConvertedDollars: 'Gutgeschriebene Spiel-$:',
-  liveUsernameLabel: 'Live-Name',
-  connectWalletBtn: 'Wallet verbinden',
-  depositAndEnterBtn: 'Einzahlung prüfen & starten',
-  enterLiveBtn: 'Live-Schlacht starten',
-  multiplayerHeading: '3. Mehrspieler (Demo & Live)',
-  multiplayerDesc: 'Echte Spieler auf derselben Karte mit KI-Gegnern, Verträgen & P2P-Markt.',
-  createRoomBtn: 'Raum erstellen',
-  joinRoomBtn: 'Mit Code beitreten',
-  openRoomsTitle: 'Offene Räume:',
-  noOpenRooms: 'Noch keine offenen Räume.',
-  playersInRoom: 'Spieler im Raum:',
-  startMultiplayerBtn: 'Multiplayer starten',
-  leaveRoomBtn: 'Verlassen',
-  waitingHost: 'Warte auf Host...',
+  startDemoBtn: 'Gefecht starten',
   water: 'Wasser',
   wheat: 'Weizen',
   wood: 'Holz',
@@ -887,7 +874,7 @@ const DE: TranslationBundle = {
   diplomacyBtn: 'Diplomatie',
   marketBtn: 'Marktplatz',
   diplomacyTitle: 'Diplomatie: Frieden (bis 10 Min) & Bündnis',
-  marketTitle: 'Ressourcen-Markt (System & P2P)',
+  marketTitle: 'Ressourcen-Markt',
   timedPeace: 'Befristeter Frieden (1–10 Min)',
   permanentAlliance: 'Dauerhaftes Bündnis',
   breakPact: 'Vertrag kündigen',
@@ -901,12 +888,9 @@ const DE: TranslationBundle = {
   diplomacyLockedNotice:
     'Finales Duell (2 Verbleibende): Alle Verträge sind vollständig aufgelöst und neue Pakte gesperrt, bis nur 1 Sieger bleibt.',
   systemMarketTab: 'Systemhandel',
-  p2pMarketTab: 'Spieler-Markt (P2P)',
   sellBtn: 'Verkaufen',
   buyBtn: 'Kaufen',
-  postListingBtn: 'Angebot einstellen',
   quantityLabel: 'Menge',
-  priceLabel: 'Preis ($)',
   pauseTitle: 'Pausiert',
   resumeBtn: 'Fortsetzen',
   restartBtn: 'Neue Karte',
@@ -923,6 +907,14 @@ const DE: TranslationBundle = {
   myCastle: 'Meine Burg',
   toolCommand: 'Befehl',
   toolPan: 'Karte',
+  plantedFlag: 'Feste Flagge',
+  plantFlagBtn: 'Flagge setzen (Land fixieren)',
+  buildCastleFromFlagBtn: 'Burg bauen',
+  flagBearerSelectedLabel: 'Fahnenträger',
+  freeLabel: 'Gratis',
+  walletBtn: 'Wallet',
+  vaultBtn: 'Tresor',
+  tournamentsBtn: 'Turniere',
 };
 
 export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {

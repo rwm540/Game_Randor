@@ -166,20 +166,49 @@ function buildCharredCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
   return charred;
 }
 
+function createThumbnailDataUrl(source: HTMLCanvasElement, maxSize = 68): string {
+  const scale = Math.min(1, maxSize / Math.max(1, source.width, source.height));
+  if (scale >= 0.99 && source.width <= maxSize && source.height <= maxSize) {
+    return source.toDataURL('image/png');
+  }
+  const tw = Math.max(1, Math.round(source.width * scale));
+  const th = Math.max(1, Math.round(source.height * scale));
+  const thumb = document.createElement('canvas');
+  thumb.width = tw;
+  thumb.height = th;
+  const ctx = thumb.getContext('2d');
+  if (!ctx) return '';
+  ctx.drawImage(source, 0, 0, tw, th);
+  return thumb.toDataURL('image/png');
+}
+
 function cropSpriteToCanvas(
   key: Exclude<SpriteKey, 'tank'>,
-  img: HTMLImageElement
+  img: HTMLImageElement,
+  srcPath: string
 ): CroppedSprite {
-  const sampleW = 420;
-  const sampleH = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * sampleW) || 420;
+  const isSvg = srcPath.toLowerCase().endsWith('.svg');
+  const sampleW = isSvg ? 160 : 320;
+  const sampleH = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * sampleW) || sampleW;
   const temp = document.createElement('canvas');
   temp.width = sampleW;
   temp.height = sampleH;
   const tctx = temp.getContext('2d');
   if (!tctx) {
-    return { canvas: temp, width: sampleW, height: sampleH, dataUrl: '' };
+    return { canvas: temp, width: sampleW, height: sampleH, dataUrl: isSvg ? srcPath : '' };
   }
   tctx.drawImage(img, 0, 0, sampleW, sampleH);
+
+  // SVG assets already have transparent backgrounds and crisp bounds; skip pixel BFS & PNG re-encoding
+  if (isSvg) {
+    return {
+      canvas: temp,
+      width: sampleW,
+      height: sampleH,
+      dataUrl: srcPath,
+    };
+  }
+
   const imgData = tctx.getImageData(0, 0, sampleW, sampleH);
   const { data } = imgData;
 
@@ -191,9 +220,9 @@ function cropSpriteToCanvas(
   let maxX = 0;
   let maxY = 0;
   for (let y = 0; y < sampleH; y++) {
+    const rowOff = y * sampleW * 4 + 3;
     for (let x = 0; x < sampleW; x++) {
-      const alpha = data[(y * sampleW + x) * 4 + 3];
-      if (alpha > 10) {
+      if (data[rowOff + x * 4] > 10) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -203,7 +232,7 @@ function cropSpriteToCanvas(
   }
 
   if (maxX <= minX || maxY <= minY) {
-    return { canvas: temp, width: sampleW, height: sampleH, dataUrl: temp.toDataURL() };
+    return { canvas: temp, width: sampleW, height: sampleH, dataUrl: srcPath };
   }
 
   const pad = 4;
@@ -227,20 +256,29 @@ function cropSpriteToCanvas(
   let charredCanvas: HTMLCanvasElement | undefined;
 
   if (key === 'tank_hull') {
-    // Center of the transparent turret ring hole measured on 420x229 sample: (233.32, 108.43)
     const origRingX = (233.32 / 420) * sampleW;
     const origRingY = (108.43 / 229) * sampleH;
     pivotX = (origRingX - minX) / cw;
     pivotY = (origRingY - minY) / ch;
     charredCanvas = buildCharredCanvas(out);
   } else if (key === 'tank_turret') {
-    // Center of the turret dome (cupola ring) measured on 420x229 sample: (136.5, 113)
     const origDomeX = (136.5 / 420) * sampleW;
     const origDomeY = (113 / 229) * sampleH;
     pivotX = (origDomeX - minX) / cw;
     pivotY = (origDomeY - minY) / ch;
     charredCanvas = buildCharredCanvas(out);
   }
+
+  const needsDataUrl =
+    key === 'castle' ||
+    key === 'barracks' ||
+    key === 'house' ||
+    key === 'apartment_mid' ||
+    key === 'farm' ||
+    key === 'quarry' ||
+    key === 'missile_1' ||
+    key === 'missile_2' ||
+    key === 'missile_3';
 
   return {
     canvas: out,
@@ -249,7 +287,7 @@ function cropSpriteToCanvas(
     height: ch,
     pivotX,
     pivotY,
-    dataUrl: out.toDataURL(),
+    dataUrl: needsDataUrl ? createThumbnailDataUrl(out, 68) : srcPath,
   };
 }
 
@@ -271,7 +309,6 @@ function buildCompositeTankSprite(
     const ringX = hullCx + ((hull.pivotX ?? 0.55) - 0.5) * hullW;
     const ringY = hullCy + ((hull.pivotY ?? 0.5) - 0.5) * hullH;
 
-    // Dark recessed turret bay underneath hull ring
     ctx.fillStyle = '#1E211A';
     ctx.beginPath();
     ctx.arc(ringX, ringY, hullW * 0.14, 0, Math.PI * 2);
@@ -290,7 +327,7 @@ function buildCompositeTankSprite(
     canvas: out,
     width: cw,
     height: ch,
-    dataUrl: out.toDataURL(),
+    dataUrl: createThumbnailDataUrl(out, 72),
   };
 }
 
@@ -298,25 +335,32 @@ export async function loadSpriteAtlas(): Promise<SpriteAtlas> {
   const atlas: SpriteAtlas = {};
   const entries = Object.entries(SPRITE_PATHS) as [Exclude<SpriteKey, 'tank'>, string][];
 
-  await Promise.all(
+  const loadedImgs = await Promise.all(
     entries.map(
       ([key, src]) =>
-        new Promise<void>((resolve) => {
+        new Promise<{ key: Exclude<SpriteKey, 'tank'>; src: string; img: HTMLImageElement | null }>((resolve) => {
           const img = new Image();
           img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            try {
-              atlas[key] = cropSpriteToCanvas(key, img);
-            } catch {
-              // Ignore taint or raster edge cases; canvas renderer also draws crisp vector fallbacks
-            }
-            resolve();
-          };
-          img.onerror = () => resolve();
+          img.onload = () => resolve({ key, src, img });
+          img.onerror = () => resolve({ key, src, img: null });
           img.src = src;
         })
     )
   );
+
+  let budgetStart = typeof performance !== 'undefined' ? performance.now() : 0;
+  for (const { key, src, img } of loadedImgs) {
+    if (!img) continue;
+    try {
+      atlas[key] = cropSpriteToCanvas(key, img, src);
+    } catch {
+      // Ignore taint or raster edge cases; canvas renderer also draws crisp vector fallbacks
+    }
+    if (typeof performance !== 'undefined' && performance.now() - budgetStart > 8) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      budgetStart = performance.now();
+    }
+  }
 
   if (atlas.tank_hull && atlas.tank_turret) {
     atlas.tank = buildCompositeTankSprite(atlas.tank_hull, atlas.tank_turret);

@@ -5,9 +5,9 @@ import {
   BREATHING_PHASE_SECONDS,
   CASTLE_TERRITORY_RADIUS,
   MAX_ENEMIES,
-  MIN_LIVE_ENEMIES,
   areFactionsHostile,
   breakDiplomacyPact,
+  buildCastleFromBearer,
   canExpandFrontierBarracksAt,
   canSignDiplomacy,
   clearUnitSelection,
@@ -31,6 +31,7 @@ import {
   launchMissile,
   placeBuilding,
   placeMissilePad,
+  plantFlagFromBearer,
   processAutoTradeContracts,
   queueUnitTraining,
   removeAutoTradeRule,
@@ -42,7 +43,13 @@ import {
   transferUnitsToAlliedBase,
   upsertAutoTradeRule,
 } from './rtsEngine';
-import { MISSILE_BLUEPRINTS, UNIT_BLUEPRINTS } from './economy';
+import {
+  FLAG_CASTLE_DOLLAR_COST,
+  FLAG_CASTLE_STONE_COST,
+  FLAG_CASTLE_WOOD_COST,
+  MISSILE_BLUEPRINTS,
+  UNIT_BLUEPRINTS,
+} from './economy';
 
 test('giant arena dimensions scale across enemy counts with expanded resources and trees', () => {
   assert.deepEqual(getArenaDimensions(3), { width: 5200, height: 3200 });
@@ -99,25 +106,14 @@ test('commander flag crest selection propagates cleanly to player and rival cast
   assert.equal(new Set(rivalCrests).size, 6);
 });
 
-test('difficulty is permanently locked to hard across demo and live with fair equal starting reserves', () => {
+test('difficulty is permanently locked to hard with fair equal starting reserves', () => {
   const attemptNormal = createInitialMatchState('playing', 'demo', 'P1', 3, { difficulty: 'normal', mapSeed: 777 });
-  const attemptBrutal = createInitialMatchState('playing', 'live', 'P2', 4, { difficulty: 'brutal', mapSeed: 777 });
+  const attemptBrutal = createInitialMatchState('playing', 'demo', 'P2', 4, { difficulty: 'brutal', mapSeed: 777 });
 
   assert.equal(attemptNormal.difficulty, 'hard');
   assert.equal(attemptBrutal.difficulty, 'hard');
   assert.deepEqual(attemptNormal.factionResources.enemy_1, attemptNormal.factionResources.player);
   assert.deepEqual(attemptBrutal.factionResources.enemy_1, attemptBrutal.factionResources.player);
-});
-
-test('live mode spawns random enemy count between 3 and 12', () => {
-  for (let i = 0; i < 6; i++) {
-    const live = createInitialMatchState('playing', 'live');
-    assert.ok(
-      live.stats.enemyCount >= MIN_LIVE_ENEMIES && live.stats.enemyCount <= MAX_ENEMIES,
-      `Expected 3..12 enemies, got ${live.stats.enemyCount}`
-    );
-    assert.equal(live.stats.enemyCastlesAlive, live.stats.enemyCount);
-  }
 });
 
 test('farm deducts wood & stone ($0 dollars) while house deducts dollars (0 wood/stone) and increases pop cap', () => {
@@ -265,33 +261,6 @@ test('victory requires destroying all active rival castles', () => {
   stepSimulation(state, 0.03);
   assert.equal(state.phase, 'gameover');
   assert.equal(state.outcome, 'victory');
-});
-
-test('live mode credits earned coins ($0.50 each) when player projectiles defeat enemies', () => {
-  const liveState = createInitialMatchState('playing', 'live', 'LiveCmd', 3, { mapSeed: 99999 });
-  const enemyUnit = liveState.units.find((u) => u.faction === 'enemy_1' && !u.isDead);
-  assert.ok(enemyUnit);
-
-  enemyUnit.hp = 5;
-  liveState.projectiles.push({
-    id: 'test_proj_1',
-    faction: 'player',
-    kind: 'bullet',
-    x: enemyUnit.x,
-    y: enemyUnit.y,
-    vx: 0,
-    vy: 0,
-    damage: 25,
-    radius: 6,
-    ttl: 1,
-    targetX: enemyUnit.x,
-    targetY: enemyUnit.y,
-  });
-
-  stepSimulation(liveState, 0.03);
-  assert.equal(enemyUnit.isDead, true);
-  assert.ok(liveState.stats.liveCoinsEarned >= 1);
-  assert.ok(liveState.pendingLiveCoinsToCredit >= 1);
 });
 
 test('destroyed enemy castle and its remaining buildings vanish completely from the map', () => {
@@ -535,18 +504,6 @@ test('game dollars never increase passively or from kills — strictly from mark
   const sale = tradeWithSystemMarket(demoState, 'player', 'wood', 'sell', 100);
   assert.equal(sale.ok, true);
   assert.ok(demoState.factionDollars.player > 0 && demoState.factionDollars.player === sale.dollarsDelta);
-
-  // Also verify Live mode starts player ONLY with deposited amount and gains zero passive dollars
-  const liveState = createInitialMatchState('playing', 'live', 'LiveStrict', 3, {
-    mapSeed: 6061,
-    initialLiveDollars: 40,
-  });
-  assert.equal(liveState.factionDollars.player, 40);
-  assert.equal(liveState.factionDollars.enemy_1, 0);
-  for (let i = 0; i < 100; i++) {
-    stepSimulation(liveState, 0.05);
-  }
-  assert.equal(liveState.factionDollars.player, 40, 'Live player must not gain passive dollars');
 });
 
 test('AI factions fund armies by selling surplus resources on the system market', () => {
@@ -1710,6 +1667,155 @@ test('flag_bearer dynamically increases territory area when moving forward and s
   const deadArea = computeFactionTerritoryArea(state, 'player', 96);
   assert.equal(deadArea, baseArea, 'Killed Flag-Bearer must stop projecting territory immediately');
 });
+
+test('flag_bearer can plant a permanent flag that locks expanded territory until destroyed by enemies', () => {
+  const state = createInitialMatchState('playing', 'demo', 'PlantedBannerTest', 3, { mapSeed: 90703 });
+  state.units = [];
+  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+  const baseArea = computeFactionTerritoryArea(state, 'player', 96);
+
+  const towardCenterAngle = Math.atan2(
+    state.worldHeight * 0.5 - pCastle.y,
+    state.worldWidth * 0.5 - pCastle.x
+  );
+  // Find an open forward point free of resource nodes/buildings
+  let fx = pCastle.x + Math.cos(towardCenterAngle) * 960;
+  let fy = pCastle.y + Math.sin(towardCenterAngle) * 960;
+  for (let dist = 900; dist <= 1200; dist += 40) {
+    const cx = Math.max(200, Math.min(state.worldWidth - 200, pCastle.x + Math.cos(towardCenterAngle) * dist));
+    const cy = Math.max(200, Math.min(state.worldHeight - 200, pCastle.y + Math.sin(towardCenterAngle) * dist));
+    if (
+      state.resourceNodes.every((n) => Math.hypot(n.x - cx, n.y - cy) > n.radius + 30) &&
+      state.buildings.every((b) => Math.hypot(b.x - cx, b.y - cy) > 100)
+    ) {
+      fx = cx;
+      fy = cy;
+      break;
+    }
+  }
+
+  const fb = createUnit(state, 'flag_bearer', 'player', fx, fy);
+  state.units.push(fb);
+
+  // Clicking on the banner or soldier selects the Flag-Bearer
+  const hit = findFriendlyUnitAt(state, fb.x + 12, fb.y - 14, 'player', 10);
+  assert.equal(hit?.id, fb.id, 'Clicking flag banner should select the flag_bearer unit');
+
+  const areaBeforePlant = computeFactionTerritoryArea(state, 'player', 96);
+  assert.ok(areaBeforePlant > baseArea);
+
+  const plantRes = plantFlagFromBearer(state, fb.id, 'player');
+  assert.equal(plantRes.ok, true, plantRes.reason);
+  assert.ok(plantRes.building);
+  assert.equal(plantRes.building!.kind, 'planted_flag');
+  assert.equal(state.units.some((u) => u.id === fb.id), false, 'Flag-Bearer should convert into planted flag');
+
+  // Territory area remains locked at the exact expanded size across simulation steps
+  const areaAfterPlant = computeFactionTerritoryArea(state, 'player', 96);
+  assert.equal(areaAfterPlant, areaBeforePlant, 'Planted flag must preserve exact expanded territory area');
+
+  for (let i = 0; i < 10; i++) {
+    stepSimulation(state, 0.05);
+  }
+  const areaAfterSim = computeFactionTerritoryArea(state, 'player', 96);
+  assert.equal(areaAfterSim, areaAfterPlant, 'Planted flag territory must stay fixed over time');
+
+  // Enemy tank shell destroys the planted flag -> territory shrinks back to baseline!
+  const flagBld = plantRes.building!;
+  state.projectiles.push({
+    id: 'enemy_shell_flag',
+    faction: 'enemy_1',
+    kind: 'shell',
+    x: flagBld.x,
+    y: flagBld.y,
+    vx: 0,
+    vy: 0,
+    damage: UNIT_BLUEPRINTS.tank.damage,
+    radius: 7,
+    ttl: 1,
+    targetX: flagBld.x,
+    targetY: flagBld.y,
+  });
+  stepSimulation(state, 0.03);
+
+  assert.equal(
+    state.buildings.some((b) => b.id === flagBld.id),
+    false,
+    'Destroyed planted_flag must be removed from buildings'
+  );
+  const areaAfterDestruction = computeFactionTerritoryArea(state, 'player', 96);
+  assert.ok(
+    areaAfterDestruction < areaAfterPlant,
+    `Territory must shrink after enemy destroys planted_flag (${areaAfterDestruction} < ${areaAfterPlant})`
+  );
+  assert.equal(areaAfterDestruction, baseArea);
+});
+
+test('flag_bearer can build a secondary castle that stays valid even if destroyed while main castle stands', () => {
+  const state = createInitialMatchState('playing', 'demo', 'FlagCastleTest', 3, { mapSeed: 90704 });
+  state.units = [];
+  const pCastle = state.buildings.find((b) => b.faction === 'player' && b.kind === 'castle')!;
+  const towardCenterAngle = Math.atan2(
+    state.worldHeight * 0.5 - pCastle.y,
+    state.worldWidth * 0.5 - pCastle.x
+  );
+
+  let cx = pCastle.x + Math.cos(towardCenterAngle) * 1050;
+  let cy = pCastle.y + Math.sin(towardCenterAngle) * 1050;
+  for (let dist = 950; dist <= 1350; dist += 50) {
+    const tx = Math.max(200, Math.min(state.worldWidth - 200, pCastle.x + Math.cos(towardCenterAngle) * dist));
+    const ty = Math.max(200, Math.min(state.worldHeight - 200, pCastle.y + Math.sin(towardCenterAngle) * dist));
+    if (
+      !isPointInAnyEnemyTerritory(state, 'player', tx, ty) &&
+      state.resourceNodes.every((n) => Math.hypot(n.x - tx, n.y - ty) > n.radius + 50) &&
+      state.buildings.every((b) => Math.hypot(b.x - tx, b.y - ty) > 220)
+    ) {
+      cx = tx;
+      cy = ty;
+      break;
+    }
+  }
+
+  const fb = createUnit(state, 'flag_bearer', 'player', cx, cy);
+  state.units.push(fb);
+
+  // Insufficient funds fails clearly
+  state.factionDollars.player = 0;
+  const failRes = buildCastleFromBearer(state, fb.id, 'player');
+  assert.equal(failRes.ok, false);
+  assert.equal(state.units.some((u) => u.id === fb.id), true);
+
+  // Provide exact required dollars & materials
+  state.factionDollars.player = FLAG_CASTLE_DOLLAR_COST;
+  state.factionResources.player.wood = FLAG_CASTLE_WOOD_COST;
+  state.factionResources.player.stone = FLAG_CASTLE_STONE_COST;
+
+  const okRes = buildCastleFromBearer(state, fb.id, 'player');
+  assert.equal(okRes.ok, true, okRes.reason);
+  assert.ok(okRes.building);
+  assert.equal(okRes.building!.kind, 'castle');
+  assert.equal(state.factionDollars.player, 0);
+  assert.equal(isPointInFactionTerritory(state, 'player', cx + 300, cy), true);
+  assert.equal(getLivingCastlesCount(state), 4, 'Living castle factions should still count 4 commanders');
+
+  // If the new forward castle is destroyed while the main castle is still alive, player is NOT defeated!
+  okRes.building!.hp = 0;
+  stepSimulation(state, 0.03);
+  assert.equal(state.phase, 'playing');
+  assert.equal(state.outcome, 'none');
+  assert.ok(state.buildings.some((b) => b.id === pCastle.id && b.hp > 0));
+});
+
+test('12-enemy full simulation steps 120 ticks swiftly without frame stalls', () => {
+  const state = createInitialMatchState('playing', 'demo', 'PerfCmd', 12, { mapSeed: 991199 });
+  const t0 = performance.now();
+  for (let i = 0; i < 120; i++) {
+    stepSimulation(state, 0.05);
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 1500, `Expected 120 simulation ticks with 12 enemies under 1500ms, got ${elapsedMs.toFixed(1)}ms`);
+});
+
 
 
 

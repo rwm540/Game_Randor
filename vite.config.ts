@@ -16,7 +16,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'نبرد قلمرو ۲بعدی — Realm Tactics RTS',
           short_name: 'نبرد قلمرو',
-          description: 'بازی استراتژیک ۲بعدی برای وب و اندروید با حالت دمو و لایو Polygon',
+          description: 'بازی استراتژیک ۲بعدی برای وب و اندروید با دیپلماسی و بازار منابع',
           theme_color: '#EDE7DA',
           background_color: '#EDE7DA',
           display: 'standalone',

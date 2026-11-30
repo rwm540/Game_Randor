@@ -97,11 +97,9 @@ export interface RoadPath {
   points: Array<{ x: number; y: number }>;
 }
 
-export type GameMode = 'demo' | 'live';
+export type GameMode = 'demo';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type GameOutcome = 'none' | 'victory' | 'defeat';
-
-export type WalletProviderType = 'metamask' | 'trustwallet' | 'local-web3';
 
 export interface Resources {
   water: number;
@@ -141,7 +139,8 @@ export type BuildingKind =
   | 'farm'
   | 'quarry'
   | 'wall'
-  | 'trench';
+  | 'trench'
+  | 'planted_flag';
 
 export type MissileKind = 'missile_1' | 'missile_2' | 'missile_3';
 
@@ -192,6 +191,9 @@ export interface Building {
   hitFlash: number;
   angle?: number;
   prevSegmentId?: string | null;
+  territoryRadius?: number;
+  territorySeedX?: number;
+  territorySeedY?: number;
 }
 
 export type UnitKind =
@@ -318,40 +320,6 @@ export interface DiplomacyOfferTerms {
   acceptanceBias: number;
 }
 
-export interface MarketListing {
-  id: string;
-  sellerName: string;
-  sellerWallet: string;
-  sellerFaction?: Faction;
-  roomCode?: string | null;
-  resource: ResourceNodeKind;
-  quantity: number;
-  priceDollars: number;
-  mode: GameMode;
-  createdAt: string;
-}
-
-export interface MultiplayerPlayerSlot {
-  clientId: string;
-  username: string;
-  crestId: CrestId;
-  faction: Faction;
-  isHost: boolean;
-  connected: boolean;
-  walletAddress?: string | null;
-}
-
-export interface MultiplayerRoomSummary {
-  roomCode: string;
-  mode: GameMode;
-  difficulty: DifficultyLevel;
-  enemyCount: number;
-  status: 'lobby' | 'playing' | 'gameover';
-  players: MultiplayerPlayerSlot[];
-  maxPlayers: number;
-  createdAt: string;
-}
-
 export interface EnemyCastleStatus {
   faction: EnemyFaction;
   labelFa: string;
@@ -360,7 +328,6 @@ export interface EnemyCastleStatus {
   doctrine: AiDoctrine;
   hp: number;
   maxHp: number;
-  isHuman?: boolean;
 }
 
 export interface MatchStats {
@@ -368,8 +335,6 @@ export interface MatchStats {
   unitsTrained: number;
   enemyUnitsDefeated: number;
   buildingsConstructed: number;
-  coinsSpent: number;
-  liveCoinsEarned: number;
   playerCastleHp: number;
   enemyCount: number;
   enemyCastlesAlive: number;
@@ -402,9 +367,6 @@ export interface RtsMatchState {
   phase: GamePhase;
   outcome: GameOutcome;
   activeEnemyFactions: EnemyFaction[];
-  humanControlledFactions: Faction[];
-  controlledFaction: Faction;
-  roomCode: string | null;
   factionNames: Partial<Record<Faction, string>>;
   factionResources: Record<Faction, Resources>;
   factionDollars: Record<Faction, number>;
@@ -434,7 +396,6 @@ export interface RtsMatchState {
   deployBatchSize: 1 | 3 | 5;
   hitstopTimer: number;
   cameraShake: number;
-  pendingLiveCoinsToCredit: number;
   aiTickTimers: Record<EnemyFaction, number>;
   aiWaveCounts: Record<EnemyFaction, number>;
   aiDiscoveredFactions?: Record<EnemyFaction, Faction[]>;
@@ -444,41 +405,4 @@ export interface RtsMatchState {
   nextIdCounter: number;
   lastEventMessage: string;
   lastEventCounter: number;
-}
-
-export interface CoinPurchaseRecord {
-  id: string;
-  txType?: 'purchase' | 'earned_reward' | 'live_entry' | 'live_deposit';
-  coinsBought: number;
-  pricePerCoinUsd: number;
-  totalUsd: number;
-  chainTxHash?: string | null;
-  timestamp: string;
-}
-
-export interface WalletProfile {
-  username: string;
-  walletAddress: string;
-  providerType: WalletProviderType;
-  selectedCrest?: CrestId;
-  preferredLanguage?: LanguageCode;
-  coinBalance: number;
-  gameDollars?: number;
-  earnedCoins?: number;
-  earnedUsd?: number;
-  totalDepositedUsd?: number;
-  totalUsdSpent: number;
-  liveEntryPaid: boolean;
-  liveEntryTxHash?: string | null;
-  purchases: CoinPurchaseRecord[];
-  createdAt: string;
-}
-
-export interface CoinMarketState {
-  basePriceUsd: number; // 0.50
-  currentPriceUsd: number; // fluctuates (often cheaper, e.g. 0.28..0.50)
-  discountPct: number;
-  trend: 'down' | 'stable' | 'up';
-  history: number[];
-  updatedAt: number;
 }

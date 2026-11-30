@@ -2,6 +2,9 @@ import { isBurstRifleUnit } from './audioCatalog';
 import { DEFAULT_CREST_ID, assignFactionCrests, isValidCrestId } from './crests';
 import {
   BUILDING_BLUEPRINTS,
+  FLAG_CASTLE_DOLLAR_COST,
+  FLAG_CASTLE_STONE_COST,
+  FLAG_CASTLE_WOOD_COST,
   MISSILE_BLUEPRINTS,
   UNIT_BLUEPRINTS,
   WORKERS_PER_FARM,
@@ -57,7 +60,6 @@ import {
 export const WORLD_WIDTH = 5200;
 export const WORLD_HEIGHT = 3200;
 export const BREATHING_PHASE_SECONDS = 0;
-export const MIN_LIVE_ENEMIES = 3;
 export const MAX_ENEMIES = 12;
 
 export const ENEMY_FACTIONS: EnemyFaction[] = [
@@ -238,7 +240,6 @@ export interface SimEvent {
     | 'explosion'
     | 'build'
     | 'train'
-    | 'coin'
     | 'victory'
     | 'defeat';
   x: number;
@@ -255,10 +256,6 @@ export interface MatchCreateOptions {
   crestId?: CrestId;
   mapSeed?: number;
   difficulty?: DifficultyLevel;
-  initialLiveDollars?: number;
-  humanControlledFactions?: Faction[];
-  controlledFaction?: Faction;
-  roomCode?: string | null;
   factionNames?: Partial<Record<Faction, string>>;
   factionCrestOverrides?: Partial<Record<Faction, CrestId>>;
 }
@@ -267,10 +264,6 @@ export function clampEnemyCount(count: number, min = 1, max = MAX_ENEMIES): numb
   const n = Math.floor(Number(count));
   if (!Number.isFinite(n)) return min;
   return Math.max(min, Math.min(max, n));
-}
-
-export function rollRandomLiveEnemyCount(): number {
-  return MIN_LIVE_ENEMIES + Math.floor(Math.random() * (MAX_ENEMIES - MIN_LIVE_ENEMIES + 1));
 }
 
 export function getArenaDimensions(enemyCount: number): { width: number; height: number } {
@@ -368,23 +361,8 @@ function generateAiBuildPlan(
   };
 }
 
-function defaultStartingDollars(
-  mode: GameMode,
-  isHuman: boolean,
-  initialLiveDollars?: number
-): number {
-  // Game dollars are never conjured out of thin air:
-  // - In Demo mode everyone starts at $0 and must sell resources on the Market.
-  // - In Live mode humans start only with their converted Polygon deposit; AIs start at $0 and sell resources on the Market.
-  if (mode === 'live' && isHuman) {
-    const safe = Number(initialLiveDollars);
-    return Number.isFinite(safe) && safe >= 0 ? Math.round(safe * 100) / 100 : 0;
-  }
-  return 0;
-}
-
 export function generateDiplomacyTerms(
-  mode: GameMode,
+  _mode: GameMode,
   rng: () => number
 ): DiplomacyOfferTerms {
   const mult = 0.75 + rng() * 0.75; // randomized per rival faction per match
@@ -400,20 +378,11 @@ export function generateDiplomacyTerms(
     wood: Math.round(280 * mult),
     stone: Math.round(250 * mult),
   };
-  if (mode === 'demo') {
-    return {
-      peaceCostPerMinResources: peacePerMinRes,
-      peaceCostPerMinDollars: Math.round((2800 + rng() * 2400) / 100) * 100,
-      allianceResources: allianceRes,
-      allianceDollars: Math.round((35000 + rng() * 25000) / 500) * 500,
-      acceptanceBias: Number((0.4 + rng() * 0.5).toFixed(2)),
-    };
-  }
   return {
     peaceCostPerMinResources: peacePerMinRes,
-    peaceCostPerMinDollars: Number((3 + rng() * 4).toFixed(2)),
+    peaceCostPerMinDollars: Math.round((2800 + rng() * 2400) / 100) * 100,
     allianceResources: allianceRes,
-    allianceDollars: Number((45 + rng() * 45).toFixed(2)),
+    allianceDollars: Math.round((35000 + rng() * 25000) / 500) * 500,
     acceptanceBias: Number((0.4 + rng() * 0.5).toFixed(2)),
   };
 }
@@ -445,7 +414,9 @@ export function areFactionsHostile(state: RtsMatchState, f1: Faction, f2: Factio
 }
 
 export function getLivingCastlesCount(state: RtsMatchState): number {
-  return state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).length;
+  return new Set(
+    state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).map((b) => b.faction)
+  ).size;
 }
 
 export function canSignDiplomacy(state: RtsMatchState): { allowed: boolean; reason?: string } {
@@ -485,9 +456,9 @@ export function signDiplomacyPact(
     targetFaction === 'player'
       ? {
           peaceCostPerMinResources: { water: 15, wheat: 15, wood: 15, stone: 12 },
-          peaceCostPerMinDollars: state.mode === 'demo' ? 2500 : 4,
+          peaceCostPerMinDollars: 2500,
           allianceResources: { water: 220, wheat: 220, wood: 240, stone: 220 },
-          allianceDollars: state.mode === 'demo' ? 35000 : 50,
+          allianceDollars: 35000,
           acceptanceBias: 0.7,
         }
       : state.diplomacyTerms[targetFaction];
@@ -528,7 +499,7 @@ export function signDiplomacyPact(
   actorRes.stone -= reqRes.stone;
   state.factionDollars[actorFaction] = Math.round((actorDollars - reqDollars) * 100) / 100;
 
-  // Recipient gains tribute so AI / multiplayer partner also has a real economic incentive
+  // Recipient gains a partial tribute share when signing a pact
   const targetRes = state.factionResources[targetFaction];
   if (targetRes) {
     targetRes.water += Math.round(reqRes.water * 0.65);
@@ -561,7 +532,7 @@ export function signDiplomacyPact(
   state.pacts.push(pact);
 
   const targetName = state.factionNames?.[targetFaction] ?? FACTION_META[targetFaction].labelFa;
-  if (actorFaction === state.controlledFaction || targetFaction === state.controlledFaction) {
+  if (actorFaction === 'player' || targetFaction === 'player') {
     state.lastEventMessage =
       kind === 'peace_timed'
         ? `پیمان صلح ${clampedMinutes} دقیقه‌ای با ${targetName} امضا شد.`
@@ -588,7 +559,7 @@ export function breakDiplomacyPact(
   if (state.pacts.length === before) return { ok: false };
 
   const targetName = state.factionNames?.[targetFaction] ?? FACTION_META[targetFaction].labelFa;
-  if (actorFaction === state.controlledFaction || targetFaction === state.controlledFaction) {
+  if (actorFaction === 'player' || targetFaction === 'player') {
     state.lastEventMessage = `پیمان با ${targetName} فسخ شد و نبرد از سر گرفته شد!`;
     state.lastEventCounter += 1;
   }
@@ -615,7 +586,7 @@ export function tradeWithSystemMarket(
     const proceeds = Math.round(quantity * prices[resource].sellPerUnit * 100) / 100;
     res[resource] -= quantity;
     state.factionDollars[faction] = Math.round((dollars + proceeds) * 100) / 100;
-    if (!silent && faction === state.controlledFaction) {
+    if (!silent && faction === 'player') {
       state.lastEventMessage = `${quantity} واحد منبع به سیستم فروخته شد (+$${proceeds}).`;
       state.lastEventCounter += 1;
     }
@@ -628,7 +599,7 @@ export function tradeWithSystemMarket(
   }
   state.factionDollars[faction] = Math.round((dollars - cost) * 100) / 100;
   res[resource] += quantity;
-  if (!silent && faction === state.controlledFaction) {
+  if (!silent && faction === 'player') {
     state.lastEventMessage = `${quantity} واحد منبع از سیستم خریداری شد (-$${cost}).`;
     state.lastEventCounter += 1;
   }
@@ -835,7 +806,7 @@ export function processAutoTradeContracts(state: RtsMatchState, cooldownSeconds 
           rule.lastTriggeredAt = state.stats.elapsedSeconds;
           rule.executionsCount = (rule.executionsCount ?? 0) + 1;
           totalExecuted += 1;
-          if (faction === state.controlledFaction) {
+          if (faction === 'player') {
             state.lastEventMessage = `قرارداد فروش اتوماتیک: ${sellQty} واحد فروخته شد (+$${tradeRes.dollarsDelta}).`;
             state.lastEventCounter += 1;
           }
@@ -847,7 +818,7 @@ export function processAutoTradeContracts(state: RtsMatchState, cooldownSeconds 
           rule.lastTriggeredAt = state.stats.elapsedSeconds;
           rule.executionsCount = (rule.executionsCount ?? 0) + 1;
           totalExecuted += 1;
-          if (faction === state.controlledFaction) {
+          if (faction === 'player') {
             state.lastEventMessage = `قرارداد خرید اتوماتیک: ${rule.quantity} واحد خریداری شد (-$${Math.abs(tradeRes.dollarsDelta)}).`;
             state.lastEventCounter += 1;
           }
@@ -994,20 +965,20 @@ function buildEnemyCastleStatuses(
   activeEnemies: EnemyFaction[],
   factionCrests: Record<Faction, CrestId>,
   aiDoctrines: Record<EnemyFaction, AiDoctrine>,
-  humanControlledFactions: Faction[],
   factionNames?: Partial<Record<Faction, string>>
 ): EnemyCastleStatus[] {
   return activeEnemies.map((faction) => {
-    const castle = buildings.find((b) => b.faction === faction && b.kind === 'castle' && b.hp > 0);
+    const castles = buildings.filter((b) => b.faction === faction && b.kind === 'castle' && b.hp > 0);
+    const totalHp = castles.reduce((sum, c) => sum + c.hp, 0);
+    const totalMaxHp = castles.reduce((sum, c) => sum + c.maxHp, 0);
     return {
       faction,
       labelFa: factionNames?.[faction] || FACTION_META[faction].labelFa,
       color: FACTION_META[faction].color,
       crestId: factionCrests[faction] ?? 'crest1',
       doctrine: aiDoctrines[faction] ?? 'rush',
-      hp: Math.max(0, Math.round(castle?.hp ?? 0)),
-      maxHp: castle?.maxHp ?? BUILDING_BLUEPRINTS.castle.maxHp,
-      isHuman: humanControlledFactions.includes(faction),
+      hp: Math.max(0, Math.round(totalHp)),
+      maxHp: totalMaxHp > 0 ? totalMaxHp : BUILDING_BLUEPRINTS.castle.maxHp,
     };
   });
 }
@@ -1060,27 +1031,15 @@ export function createInitialMatchState(
   requestedEnemyCount?: number,
   options?: MatchCreateOptions
 ): RtsMatchState {
-  const enemyCount =
-    mode === 'live'
-      ? requestedEnemyCount !== undefined
-        ? clampEnemyCount(requestedEnemyCount, MIN_LIVE_ENEMIES, MAX_ENEMIES)
-        : rollRandomLiveEnemyCount()
-      : clampEnemyCount(requestedEnemyCount ?? 3, 1, MAX_ENEMIES);
+  const enemyCount = clampEnemyCount(requestedEnemyCount ?? 3, 1, MAX_ENEMIES);
 
   const activeEnemyFactions = ENEMY_FACTIONS.slice(0, enemyCount);
   const { width: worldWidth, height: worldHeight } = getArenaDimensions(enemyCount);
   const terrainSeed = options?.mapSeed ?? generateRandomMapSeed();
   const rng = createSeededPrng(terrainSeed ^ 0x51f239);
-  // Fixed hard competitive rule across both Demo and Live modes (no difficulty selector)
   const difficulty: DifficultyLevel = 'hard';
   const playerCrestId: CrestId =
     options?.crestId && isValidCrestId(options.crestId) ? options.crestId : DEFAULT_CREST_ID;
-
-  const humanControlledFactions: Faction[] =
-    options?.humanControlledFactions && options.humanControlledFactions.length > 0
-      ? options.humanControlledFactions
-      : ['player'];
-  const controlledFaction: Faction = options?.controlledFaction ?? 'player';
 
   const factionCrests = assignFactionCrests(playerCrestId, activeEnemyFactions);
   if (options?.factionCrestOverrides) {
@@ -1123,23 +1082,22 @@ export function createInitialMatchState(
   const diplomacyTerms = {} as Record<EnemyFaction, DiplomacyOfferTerms>;
 
   factionResources.player = defaultResources();
-  factionDollars.player = defaultStartingDollars(mode, true, options?.initialLiveDollars);
+  factionDollars.player = 0;
   factionPopCap.player = 20;
   factionRationEfficiency.player = 1;
   factionAutoTradeRules.player = [];
 
   for (let i = 0; i < ENEMY_FACTIONS.length; i++) {
     const ef = ENEMY_FACTIONS[i];
-    const isHuman = humanControlledFactions.includes(ef);
     const doctrine = AI_DOCTRINES[Math.floor(rng() * AI_DOCTRINES.length)];
     aiDoctrines[ef] = doctrine;
     const fLayout = factionLayouts[ef] ?? FACTION_META[ef];
     aiBuildPlans[ef] = generateAiBuildPlan(rng, doctrine, fLayout.frontAngle);
     factionResources[ef] = defaultResources();
-    factionDollars[ef] = defaultStartingDollars(mode, isHuman, options?.initialLiveDollars);
+    factionDollars[ef] = 0;
     factionPopCap[ef] = 20;
     factionRationEfficiency[ef] = 1;
-    factionAutoTradeRules[ef] = isHuman ? [] : buildDefaultAiAutoTradeRules(doctrine, i + 1);
+    factionAutoTradeRules[ef] = buildDefaultAiAutoTradeRules(doctrine, i + 1);
     aiTickTimers[ef] = 0.8 + rng() * 1.4;
     aiWaveCounts[ef] = 0;
     aiDiscoveredFactions[ef] = [];
@@ -1167,9 +1125,6 @@ export function createInitialMatchState(
     phase,
     outcome: 'none',
     activeEnemyFactions,
-    humanControlledFactions,
-    controlledFaction,
-    roomCode: options?.roomCode ?? null,
     factionNames,
     factionResources,
     factionDollars,
@@ -1199,7 +1154,6 @@ export function createInitialMatchState(
     deployBatchSize: 3,
     hitstopTimer: 0,
     cameraShake: 0,
-    pendingLiveCoinsToCredit: 0,
     aiTickTimers,
     aiWaveCounts,
     aiDiscoveredFactions,
@@ -1210,8 +1164,6 @@ export function createInitialMatchState(
       unitsTrained: 0,
       enemyUnitsDefeated: 0,
       buildingsConstructed: 0,
-      coinsSpent: 0,
-      liveCoinsEarned: 0,
       playerCastleHp: BUILDING_BLUEPRINTS.castle.maxHp,
       enemyCount,
       enemyCastlesAlive: enemyCount,
@@ -1220,20 +1172,14 @@ export function createInitialMatchState(
       breathingRemainingSec: 0,
     },
     nextIdCounter: 100,
-    lastEventMessage:
-      mode === 'live'
-        ? `نبرد لایو رندور (${terrain.palette.labelFa}) با ${enemyCount} قلعه رقیب آغاز شد! اقتصاد بسازید و منابع را در بازار بفروشید.`
-        : `رندور · اقلیم ${terrain.palette.labelFa} · اقتصاد خود را توسعه دهید و برای دریافت دلار، منابع را در بازار بفروشید!`,
+    lastEventMessage: `رندور · اقلیم ${terrain.palette.labelFa} · اقتصاد خود را توسعه دهید و برای دریافت دلار، منابع را در بازار بفروشید!`,
     lastEventCounter: 0,
   };
 
   const playerBarracks = spawnBaseForFaction(state, 'player', factionLayouts.player);
 
   for (const enemy of activeEnemyFactions) {
-    const b = spawnBaseForFaction(state, enemy, factionLayouts[enemy]);
-    if (controlledFaction === enemy) {
-      state.selectedBuildingId = b.id;
-    }
+    spawnBaseForFaction(state, enemy, factionLayouts[enemy]);
   }
 
   state.factionPopCap.player = computePopCap(state.buildings, 'player');
@@ -1246,13 +1192,10 @@ export function createInitialMatchState(
     activeEnemyFactions,
     factionCrests,
     aiDoctrines,
-    humanControlledFactions,
     factionNames
   );
   state.stats.enemyCastlesAlive = state.stats.enemyCastles.filter((c) => c.hp > 0).length;
-  if (!state.selectedBuildingId) {
-    state.selectedBuildingId = playerBarracks.id;
-  }
+  state.selectedBuildingId = playerBarracks.id;
   return state;
 }
 
@@ -1273,13 +1216,18 @@ function hashStringSeed(id: string): { sx: number; sy: number } {
 }
 
 export function computeFlagBearerRadius(state: RtsMatchState, unit: Unit): number {
-  const castle = state.buildings.find(
+  const castles = state.buildings.filter(
     (b) => b.faction === unit.faction && b.kind === 'castle' && b.hp > 0
   );
   const layout = getFactionLayout(state, unit.faction);
-  const homeX = castle ? castle.x : layout.castleX;
-  const homeY = castle ? castle.y : layout.castleY;
-  const distFromCastle = Math.hypot(unit.x - homeX, unit.y - homeY);
+  let distFromCastle = Math.hypot(unit.x - layout.castleX, unit.y - layout.castleY);
+  if (castles.length > 0) {
+    distFromCastle = Infinity;
+    for (const c of castles) {
+      const d = Math.hypot(unit.x - c.x, unit.y - c.y);
+      if (d < distFromCastle) distFromCastle = d;
+    }
+  }
   const forwardBonus = Math.min(
     FLAG_BEARER_MAX_EXTRA_RADIUS,
     Math.max(0, (distFromCastle - 160) * 0.14)
@@ -1315,13 +1263,20 @@ export function getFactionTerritoryMargin(
   let best = -Infinity;
   for (const b of state.buildings) {
     if (b.faction !== faction || b.hp <= 0) continue;
-    if (b.kind !== 'castle' && b.kind !== 'barracks') continue;
-    const baseR = b.kind === 'castle' ? CASTLE_TERRITORY_RADIUS : BARRACKS_TERRITORY_RADIUS;
+    if (b.kind !== 'castle' && b.kind !== 'barracks' && b.kind !== 'planted_flag') continue;
+    const baseR =
+      b.kind === 'castle'
+        ? CASTLE_TERRITORY_RADIUS
+        : b.kind === 'barracks'
+          ? BARRACKS_TERRITORY_RADIUS
+          : (b.territoryRadius ?? FLAG_BEARER_BASE_RADIUS);
     const dx = x - b.x;
     const dy = y - b.y;
     const dist = Math.hypot(dx, dy);
     const theta = Math.atan2(dy, dx);
-    const hubR = getHubOrganicRadius(baseR, state.terrainSeed, b.x, b.y, theta);
+    const seedX = b.kind === 'planted_flag' && b.territorySeedX !== undefined ? b.territorySeedX : b.x;
+    const seedY = b.kind === 'planted_flag' && b.territorySeedY !== undefined ? b.territorySeedY : b.y;
+    const hubR = getHubOrganicRadius(baseR, state.terrainSeed, seedX, seedY, theta);
     const margin = hubR - dist;
     if (margin > best) best = margin;
   }
@@ -1574,7 +1529,12 @@ export function placeBuilding(
   keepBuildMode = false,
   lineOpts?: { angle?: number; prevSegmentId?: string | null }
 ): { ok: boolean; reason?: string; building?: Building } {
-  if (kind === 'castle') return { ok: false, reason: 'قلعه فقط یک بار ساخته می‌شود.' };
+  if (kind === 'castle' || kind === 'planted_flag') {
+    return {
+      ok: false,
+      reason: 'برای کاشت پرچم ثابت یا ساخت قلعه جدید، از پرچمدار استفاده کنید.',
+    };
+  }
   const resources = state.factionResources[faction];
   const dollars = state.factionDollars[faction] ?? 0;
   const bp = BUILDING_BLUEPRINTS[kind];
@@ -1621,7 +1581,7 @@ export function placeBuilding(
     );
   }
 
-  if (faction === state.controlledFaction) {
+  if (faction === 'player') {
     state.stats.buildingsConstructed += 1;
     state.lastEventMessage = `${bp.labelFa} ساخته شد.`;
     state.lastEventCounter += 1;
@@ -1636,10 +1596,146 @@ export function placeBuilding(
   state.factionPopCap[faction] = computePopCap(state.buildings, faction);
   connectSettlementRoadSegments(state, building);
 
-  if (faction === state.controlledFaction && kind === 'barracks') {
+  if (faction === 'player' && kind === 'barracks') {
     state.selectedBuildingId = building.id;
   }
   return { ok: true, building };
+}
+
+export function plantFlagFromBearer(
+  state: RtsMatchState,
+  unitId: string,
+  faction: Faction = 'player'
+): { ok: boolean; reason?: string; building?: Building } {
+  const unit = state.units.find(
+    (u) => u.id === unitId && u.faction === faction && !u.isDead && u.kind === 'flag_bearer'
+  );
+  if (!unit) {
+    return { ok: false, reason: 'پرچمدار فعالی انتخاب نشده است.' };
+  }
+
+  const px = Math.max(52, Math.min(state.worldWidth - 52, unit.x));
+  const py = Math.max(52, Math.min(state.worldHeight - 52, unit.y));
+
+  for (const n of state.resourceNodes) {
+    if (n.remaining <= 0) continue;
+    if (Math.hypot(n.x - px, n.y - py) < n.radius + 16) {
+      return { ok: false, reason: 'روی منبع طبیعی نمی‌توان پرچم کاشت؛ کمی کنارتر بروید.' };
+    }
+  }
+
+  for (const b of state.buildings) {
+    if (b.hp <= 0) continue;
+    if (b.kind === 'trench' || b.kind === 'wall') continue;
+    const minDist =
+      b.kind === 'planted_flag' ? 38 : Math.max(b.width, b.height) * 0.54;
+    if (Math.hypot(b.x - px, b.y - py) < minDist) {
+      return { ok: false, reason: 'این نقطه روی سازه دیگری قرار دارد؛ کمی جابه‌جا شوید.' };
+    }
+  }
+
+  const lockedRadius = computeFlagBearerRadius(state, unit);
+  const { sx, sy } = hashStringSeed(unit.id);
+  const layout = getFactionLayout(state, faction);
+  const flagBld = createBuilding(state, 'planted_flag', faction, px, py, 1, layout);
+  flagBld.territoryRadius = lockedRadius;
+  flagBld.territorySeedX = sx;
+  flagBld.territorySeedY = sy;
+
+  if (state.trees?.length) {
+    state.trees = state.trees.filter((t) => Math.hypot(t.x - px, t.y - py) > 28);
+  }
+
+  state.buildings.push(flagBld);
+  state.units = state.units.filter((u) => u.id !== unit.id);
+  state.selectedUnitIds = state.selectedUnitIds.filter((id) => id !== unit.id);
+
+  if (faction === 'player') {
+    state.stats.buildingsConstructed += 1;
+    state.selectedBuildingId = flagBld.id;
+    state.lastEventMessage =
+      'پرچم ثابت در زمین کاشته شد! متراژ قلمرو تا زمان نابودی این پرچم توسط دشمن ثابت می‌ماند.';
+    state.lastEventCounter += 1;
+  }
+
+  return { ok: true, building: flagBld };
+}
+
+export function buildCastleFromBearer(
+  state: RtsMatchState,
+  unitId: string,
+  faction: Faction = 'player'
+): { ok: boolean; reason?: string; building?: Building } {
+  const unit = state.units.find(
+    (u) => u.id === unitId && u.faction === faction && !u.isDead && u.kind === 'flag_bearer'
+  );
+  if (!unit) {
+    return { ok: false, reason: 'پرچمدار فعالی انتخاب نشده است.' };
+  }
+
+  const res = state.factionResources[faction];
+  const dollars = state.factionDollars[faction] ?? 0;
+  if (
+    dollars < FLAG_CASTLE_DOLLAR_COST ||
+    res.wood < FLAG_CASTLE_WOOD_COST ||
+    res.stone < FLAG_CASTLE_STONE_COST
+  ) {
+    return {
+      ok: false,
+      reason: `برای ساخت قلعه توسط پرچمدار به ${formatGameDollars(FLAG_CASTLE_DOLLAR_COST, state.mode)}، ${FLAG_CASTLE_WOOD_COST} چوب و ${FLAG_CASTLE_STONE_COST} سنگ نیاز دارید.`,
+    };
+  }
+
+  const px = Math.max(92, Math.min(state.worldWidth - 92, unit.x));
+  const py = Math.max(92, Math.min(state.worldHeight - 92, unit.y));
+
+  if (isPointInAnyEnemyTerritory(state, faction, px, py)) {
+    return { ok: false, reason: 'درون قلمرو دشمن نمی‌توان قلعه ساخت.' };
+  }
+
+  const castleBp = BUILDING_BLUEPRINTS.castle;
+  for (const n of state.resourceNodes) {
+    if (n.remaining <= 0) continue;
+    if (Math.hypot(n.x - px, n.y - py) < n.radius + 36) {
+      return { ok: false, reason: 'پرچمدار روی منبع طبیعی است؛ برای ساخت قلعه به زمین باز بروید.' };
+    }
+  }
+
+  for (const b of state.buildings) {
+    if (b.hp <= 0) continue;
+    const minDx = (b.width + castleBp.width) * 0.52;
+    const minDy = (b.height + castleBp.height) * 0.52;
+    if (Math.abs(b.x - px) < minDx && Math.abs(b.y - py) < minDy) {
+      return { ok: false, reason: 'فضای کافی در اطراف پرچمدار نیست؛ به محل بازتری حرکت کنید.' };
+    }
+  }
+
+  state.factionDollars[faction] = Math.round((dollars - FLAG_CASTLE_DOLLAR_COST) * 100) / 100;
+  res.wood = Math.max(0, res.wood - FLAG_CASTLE_WOOD_COST);
+  res.stone = Math.max(0, res.stone - FLAG_CASTLE_STONE_COST);
+
+  if (state.trees?.length) {
+    state.trees = state.trees.filter(
+      (t) => Math.hypot(t.x - px, t.y - py) > castleBp.width * 0.62
+    );
+  }
+
+  const layout = getFactionLayout(state, faction);
+  const castle = createBuilding(state, 'castle', faction, px, py, 0.35, layout);
+  state.buildings.push(castle);
+  state.units = state.units.filter((u) => u.id !== unit.id);
+  state.selectedUnitIds = state.selectedUnitIds.filter((id) => id !== unit.id);
+  state.factionPopCap[faction] = computePopCap(state.buildings, faction);
+  connectSettlementRoadSegments(state, castle);
+
+  if (faction === 'player') {
+    state.stats.buildingsConstructed += 1;
+    state.selectedBuildingId = castle.id;
+    state.lastEventMessage = 'قلعه جدید توسط پرچمدار در جبهه ساخته شد!';
+    state.lastEventCounter += 1;
+  }
+
+  return { ok: true, building: castle };
 }
 
 export function demolishBuilding(
@@ -1674,8 +1770,11 @@ export function demolishBuilding(
   }
   state.factionPopCap[faction] = computePopCap(state.buildings, faction);
 
-  if (faction === state.controlledFaction) {
-    state.lastEventMessage = `${bp.labelFa} تخریب شد و بخشی از هزینه بازگشت.`;
+  if (faction === 'player') {
+    state.lastEventMessage =
+      target.kind === 'planted_flag'
+        ? 'پرچم ثابت جمع‌آوری شد و متراژ اضافی آن برداشته شد.'
+        : `${bp.labelFa} تخریب شد و بخشی از هزینه بازگشت.`;
     state.lastEventCounter += 1;
   }
   return { ok: true };
@@ -1757,7 +1856,7 @@ export function placeMissilePad(
   };
   state.placedMissiles.push(pad);
 
-  if (faction === state.controlledFaction) {
+  if (faction === 'player') {
     state.activeMissileKind = null;
     state.selectedMissileId = pad.id;
     state.selectedUnitIds = [];
@@ -1772,7 +1871,7 @@ export function findFriendlyPlacedMissileAt(
   state: RtsMatchState,
   wx: number,
   wy: number,
-  faction: Faction = state.controlledFaction,
+  faction: Faction = 'player',
   hitRadius = 34
 ): PlacedMissile | null {
   let best: PlacedMissile | null = null;
@@ -1843,7 +1942,7 @@ export function firePlacedMissile(
   };
   state.missiles.push(missile);
 
-  if (faction === state.controlledFaction) {
+  if (faction === 'player') {
     state.activeMissileKind = null;
     state.lastEventMessage = `${bp.labelFa} از سکو به سمت هدف شلیک شد!`;
     state.lastEventCounter += 1;
@@ -1902,7 +2001,7 @@ export function transferUnitsToAlliedBase(
   state: RtsMatchState,
   unitIds: string[],
   targetBuildingId: string,
-  actorFaction: Faction = state.controlledFaction
+  actorFaction: Faction = 'player'
 ): { ok: boolean; count: number; reason?: string } {
   const targetBld = state.buildings.find(
     (b) => b.id === targetBuildingId && b.hp > 0 && b.kind === 'barracks'
@@ -1958,7 +2057,7 @@ export function transferUnitsToAlliedBase(
     state.units.push(deployed);
   });
 
-  if (actorFaction === state.controlledFaction || targetBld.faction === state.controlledFaction) {
+  if (actorFaction === 'player' || targetBld.faction === 'player') {
     const allyName = state.factionNames?.[targetBld.faction] ?? FACTION_META[targetBld.faction].labelFa;
     const baseLabel = targetBld.name || BUILDING_BLUEPRINTS.barracks.labelFa;
     state.lastEventMessage = `${moving.length} نیرو فوراً (۰ ثانیه) به ${baseLabel} (${allyName}) منتقل و مستقر شدند.`;
@@ -1984,7 +2083,7 @@ export function queueUnitTraining(
   const candidateId =
     targetBarracksId !== undefined
       ? targetBarracksId
-      : faction === state.controlledFaction
+      : faction === 'player'
         ? state.selectedBuildingId
         : null;
 
@@ -2008,7 +2107,7 @@ export function queueUnitTraining(
     if (readyBarracks.length === 0) {
       return { ok: false, queued: 0, reason: 'پادگان در حال ساخت است؛ چند لحظه صبر کنید.' };
     }
-    if (readyBarracks.length === 1 || faction === state.controlledFaction) {
+    if (readyBarracks.length === 1 || faction === 'player') {
       barracks = readyBarracks[0];
     } else {
       // Distribute AI orders across multiple ready barracks by shortest queue
@@ -2020,7 +2119,7 @@ export function queueUnitTraining(
     }
   }
 
-  if (faction === state.controlledFaction) {
+  if (faction === 'player') {
     state.selectedBuildingId = barracks.id;
   }
 
@@ -2068,7 +2167,7 @@ export function queueUnitTraining(
     queued += 1;
   }
 
-  if (queued > 0 && faction === state.controlledFaction) {
+  if (queued > 0 && faction === 'player') {
     const barracksIdx = factionBarracks.findIndex((b) => b.id === barracks.id) + 1;
     state.lastEventMessage = `${queued} ${UNIT_BLUEPRINTS[kind].labelFa} در صف پادگان #${Math.max(1, barracksIdx)} قرار گرفت.`;
     state.lastEventCounter += 1;
@@ -2080,7 +2179,7 @@ export function findFriendlyUnitAt(
   state: RtsMatchState,
   wx: number,
   wy: number,
-  faction: Faction = state.controlledFaction,
+  faction: Faction = 'player',
   extraRadius = 10
 ): Unit | null {
   let bestUnit: Unit | null = null;
@@ -2088,7 +2187,11 @@ export function findFriendlyUnitAt(
   for (const u of state.units) {
     if (u.faction !== faction || u.isDead) continue;
     const hitRadius = Math.max(u.radius + extraRadius, 20);
-    const d = Math.hypot(u.x - wx, u.y - wy);
+    let d = Math.hypot(u.x - wx, u.y - wy);
+    if (u.kind === 'flag_bearer') {
+      const bannerDist = Math.hypot(u.x + 14 - wx, u.y - 16 - wy);
+      d = Math.min(d, bannerDist);
+    }
     if (d <= hitRadius && d < bestDist) {
       bestDist = d;
       bestUnit = u;
@@ -2103,7 +2206,7 @@ export function selectUnitsInWorldRect(
   y1: number,
   x2: number,
   y2: number,
-  faction: Faction = state.controlledFaction
+  faction: Faction = 'player'
 ): string[] {
   const minX = Math.min(x1, x2);
   const maxX = Math.max(x1, x2);
@@ -2189,46 +2292,6 @@ export function issueMoveArcCommand(
     u.transferTargetBuildingId = null;
     u.transferTargetFaction = null;
   });
-}
-
-export function deployCoinSupplyDrop(
-  state: RtsMatchState,
-  packId: 'rations' | 'materials' | 'tank_squad',
-  coinCost: number,
-  faction: Faction = state.controlledFaction
-): void {
-  state.stats.coinsSpent += coinCost;
-  const pRes = state.factionResources[faction];
-  if (packId === 'rations') {
-    pRes.water += 160;
-    pRes.wheat += 160;
-    state.lastEventMessage = 'تدارکات اضطراری آب و گندم (+۱۶۰) به انبار رسید.';
-  } else if (packId === 'materials') {
-    pRes.wood += 140;
-    pRes.stone += 140;
-    state.lastEventMessage = 'محموله چوب و سنگ (+۱۴۰) تخلیه شد.';
-  } else {
-    const selectedOwnBarracks =
-      faction === state.controlledFaction && state.selectedBuildingId
-        ? state.buildings.find(
-            (b) => b.id === state.selectedBuildingId && b.faction === faction && b.kind === 'barracks' && b.hp > 0
-          )
-        : undefined;
-    const pBarracks =
-      selectedOwnBarracks ||
-      state.buildings.find((b) => b.faction === faction && b.kind === 'barracks' && b.hp > 0) ||
-      state.buildings.find((b) => b.faction === faction && b.kind === 'castle' && b.hp > 0);
-    const layout = getFactionLayout(state, faction);
-    const sx = Math.max(120, Math.min(state.worldWidth - 120, (pBarracks?.x ?? layout.castleX) + layout.dirX * 115));
-    const sy = Math.max(120, Math.min(state.worldHeight - 120, (pBarracks?.y ?? layout.castleY) + layout.dirY * 65));
-    state.units.push(
-      createUnit(state, 'tank', faction, sx, sy, 'spearhead', layout.frontAngle),
-      createUnit(state, 'rifle_elite', faction, sx + 30, sy - 42, 'skirmisher', layout.frontAngle),
-      createUnit(state, 'rifle_elite', faction, sx + 30, sy + 42, 'skirmisher', layout.frontAngle)
-    );
-    state.lastEventMessage = 'اسکادران ویژه تانک و گارد آبی به خط مقدم پیوست!';
-  }
-  state.lastEventCounter += 1;
 }
 
 function updateResourceEconomy(state: RtsMatchState, dt: number): void {
@@ -2325,7 +2388,6 @@ function registerFactionContact(
   seenFaction: Faction
 ): void {
   if (observerFaction === seenFaction || observerFaction === 'player') return;
-  if (state.humanControlledFactions.includes(observerFaction)) return;
   const ef = observerFaction as EnemyFaction;
   if (!state.aiDiscoveredFactions) {
     state.aiDiscoveredFactions = {} as Record<EnemyFaction, Faction[]>;
@@ -2566,9 +2628,6 @@ function updateSingleRivalAi(
   dt: number,
   events?: SimEvent[]
 ): void {
-  // Never run AI over a slot controlled by a real human player in multiplayer!
-  if (state.humanControlledFactions.includes(faction)) return;
-
   const castle = state.buildings.find(
     (b) => b.faction === faction && b.kind === 'castle' && b.hp > 0
   );
@@ -2770,7 +2829,7 @@ function updateSingleRivalAi(
       b.faction !== faction &&
       b.kind === 'castle' &&
       b.hp > 0 &&
-      !state.humanControlledFactions.includes(b.faction) &&
+      b.faction !== 'player' &&
       areFactionsHostile(state, faction, b.faction)
   );
   const existingPermanentAllies = state.pacts.filter(
@@ -3074,8 +3133,8 @@ export function stepSimulation(
       if (pact.kind === 'peace_timed') {
         pact.remainingSeconds -= dt;
         if (pact.remainingSeconds <= 0) {
-          if (pact.factionA === state.controlledFaction || pact.factionB === state.controlledFaction) {
-            const other = pact.factionA === state.controlledFaction ? pact.factionB : pact.factionA;
+          if (pact.factionA === 'player' || pact.factionB === 'player') {
+            const other = pact.factionA === 'player' ? pact.factionB : pact.factionA;
             expiredMessages.push(state.factionNames?.[other] ?? FACTION_META[other].labelFa);
           }
         }
@@ -3140,7 +3199,7 @@ export function stepSimulation(
       spawned.targetY = barracks.rallyY + (Math.random() - 0.5) * 64;
       spawned.hasMoveOrder = true;
       state.units.push(spawned);
-      if (order.faction === state.controlledFaction) {
+      if (order.faction === 'player') {
         state.stats.unitsTrained += 1;
         events.push({ type: 'train', x: spawned.x, y: spawned.y });
       }
@@ -3150,7 +3209,7 @@ export function stepSimulation(
     state.trainingQueue = state.trainingQueue.filter((q) => !completedQueueIds.has(q.id));
   }
 
-  // 4. All Active AI Rival Commanders (skips human-controlled slots automatically)
+  // 4. All Active AI Rival Commanders
   for (const rival of state.activeEnemyFactions) {
     updateSingleRivalAi(state, rival, dt, events);
   }
@@ -3163,6 +3222,25 @@ export function stepSimulation(
   state.tacticalArcs = state.tacticalArcs.filter((a) => a.ttl > 0);
 
   // 6. Unit Movement, Target Acquisition, Windup & Firing (respects Diplomacy Pacts)
+  // Precompute hostility table + spatial structure lists once per tick to avoid O(N^2) pact scans
+  const allFactionsInMatch: Faction[] = ['player', ...state.activeEnemyFactions];
+  const hostileLookup = new Map<Faction, Set<Faction>>();
+  for (const fa of allFactionsInMatch) {
+    const foes = new Set<Faction>();
+    for (const fb of allFactionsInMatch) {
+      if (fa !== fb && areFactionsHostile(state, fa, fb)) foes.add(fb);
+    }
+    hostileLookup.set(fa, foes);
+  }
+  const isHostileFast = (a: Faction, b: Faction): boolean =>
+    a !== b && (hostileLookup.get(a)?.has(b) ?? true);
+
+  const livingUnits = state.units.filter((unit) => !unit.isDead);
+  const livingBuildings = state.buildings.filter((b) => b.hp > 0);
+  const livingWalls = livingBuildings.filter((b) => b.kind === 'wall');
+  const activeTrenches = livingBuildings.filter((b) => b.kind === 'trench' && b.buildProgress >= 1);
+  const hasRoads = Boolean(state.roads && state.roads.length > 0);
+
   for (const u of state.units) {
     if (u.isDead) {
       u.koTimer -= dt;
@@ -3180,11 +3258,16 @@ export function stepSimulation(
       null;
     let bestDist = Infinity;
     const aggroRadius = u.range + 190;
+    const aggroRadiusSq = aggroRadius * aggroRadius;
 
-    for (const other of state.units) {
-      if (other.isDead || !areFactionsHostile(state, u.faction, other.faction)) continue;
-      const d = Math.hypot(other.x - u.x, other.y - u.y);
-      if (d < aggroRadius && d < bestDist) {
+    for (const other of livingUnits) {
+      if (!isHostileFast(u.faction, other.faction)) continue;
+      const dx = other.x - u.x;
+      const dy = other.y - u.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq >= aggroRadiusSq) continue;
+      const d = Math.sqrt(dSq);
+      if (d < bestDist) {
         bestDist = d;
         bestTarget = {
           id: other.id,
@@ -3195,11 +3278,15 @@ export function stepSimulation(
         };
       }
     }
-    for (const b of state.buildings) {
-      if (b.hp <= 0 || !areFactionsHostile(state, u.faction, b.faction)) continue;
+    for (const b of livingBuildings) {
+      if (!isHostileFast(u.faction, b.faction)) continue;
       // Infantry ignore 3D walls unless breached by tanks (bullets cannot damage 3D walls)
       if (b.kind === 'wall' && u.kind !== 'tank') continue;
-      const d = Math.hypot(b.x - u.x, b.y - u.y) - b.width * 0.35;
+      const maxCheck = aggroRadius + b.width * 0.35;
+      const dx = b.x - u.x;
+      const dy = b.y - u.y;
+      if (Math.abs(dx) > maxCheck || Math.abs(dy) > maxCheck) continue;
+      const d = Math.hypot(dx, dy) - b.width * 0.35;
       if (d < aggroRadius && d < bestDist) {
         bestDist = d;
         bestTarget = {
@@ -3299,12 +3386,12 @@ export function stepSimulation(
         u.windupTimer = u.windupDuration;
         u.pendingTargetId = bestTarget.id;
       }
-    } else if (!state.humanControlledFactions.includes(u.faction) && bestTarget && bestDist < aggroRadius) {
+    } else if (u.faction !== 'player' && bestTarget && bestDist < aggroRadius) {
       // AI search/patrol squads immediately turn to engage spotted nearby hostiles
       u.hasMoveOrder = false;
       const angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
       u.angle = angle;
-      const roadBoost = state.roads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.16 : 1;
+      const roadBoost = hasRoads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.16 : 1;
       const moveSpeed = u.speed * 0.9 * roadBoost;
       u.vx = Math.cos(angle) * moveSpeed;
       u.vy = Math.sin(angle) * moveSpeed;
@@ -3317,7 +3404,7 @@ export function stepSimulation(
       if (dist > 8) {
         const angle = Math.atan2(dy, dx);
         u.angle = angle;
-        const roadBoost = state.roads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.18 : 1;
+        const roadBoost = hasRoads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.18 : 1;
         const moveSpeed = u.speed * (0.75 + eff * 0.25) * roadBoost;
         u.vx = Math.cos(angle) * moveSpeed;
         u.vy = Math.sin(angle) * moveSpeed;
@@ -3331,7 +3418,7 @@ export function stepSimulation(
     } else if (bestTarget && bestDist < aggroRadius) {
       const angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
       u.angle = angle;
-      const roadBoost = state.roads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.15 : 1;
+      const roadBoost = hasRoads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.15 : 1;
       const moveSpeed = u.speed * 0.85 * roadBoost;
       u.vx = Math.cos(angle) * moveSpeed;
       u.vy = Math.sin(angle) * moveSpeed;
@@ -3356,7 +3443,7 @@ export function stepSimulation(
         u.targetY = tb.rallyY;
         u.hasMoveOrder = true;
         state.selectedUnitIds = state.selectedUnitIds.filter((id) => id !== u.id);
-        if (prevFaction === state.controlledFaction || tb.faction === state.controlledFaction) {
+        if (prevFaction === 'player' || tb.faction === 'player') {
           state.lastEventMessage = `نیروهای اعزامی به ${tb.name || 'پادگان هم‌پیمان'} تحویل داده شدند.`;
           state.lastEventCounter += 1;
         }
@@ -3364,13 +3451,15 @@ export function stepSimulation(
     }
 
     // Living 3D Walls physically block non-friendly ground units (respecting rotated wall segments)
-    for (const w of state.buildings) {
-      if (w.hp <= 0 || w.kind !== 'wall' || w.faction === u.faction) continue;
+    for (const w of livingWalls) {
+      if (w.faction === u.faction) continue;
       const dxW = u.x - w.x;
       const dyW = u.y - w.y;
+      const boundW = w.width * 0.5 + u.radius + 16;
+      if (Math.abs(dxW) > boundW || Math.abs(dyW) > boundW) continue;
       const wAng = w.angle ?? 0;
-      const cosA = Math.cos(-wAng);
-      const sinA = Math.sin(-wAng);
+      const cosA = wAng ? Math.cos(-wAng) : 1;
+      const sinA = wAng ? Math.sin(-wAng) : 0;
       const lx = dxW * cosA - dyW * sinA;
       const ly = dxW * sinA + dyW * cosA;
       const halfW = w.width * 0.5 + u.radius;
@@ -3380,20 +3469,22 @@ export function stepSimulation(
         const penY = halfH - Math.abs(ly);
         const pushLx = penX < penY ? (lx >= 0 ? 1 : -1) * penX : 0;
         const pushLy = penX < penY ? 0 : (ly >= 0 ? 1 : -1) * penY;
-        const invCos = Math.cos(wAng);
-        const invSin = Math.sin(wAng);
+        const invCos = wAng ? Math.cos(wAng) : 1;
+        const invSin = wAng ? Math.sin(wAng) : 0;
         u.x += pushLx * invCos - pushLy * invSin;
         u.y += pushLx * invSin + pushLy * invCos;
       }
     }
 
-    for (const other of state.units) {
-      if (other.id === u.id || other.isDead) continue;
+    for (const other of livingUnits) {
+      if (other.id === u.id) continue;
       const dx = u.x - other.x;
       const dy = u.y - other.y;
-      const dist = Math.hypot(dx, dy);
       const minSep = u.radius + other.radius + 4;
-      if (dist > 0.01 && dist < minSep) {
+      if (Math.abs(dx) >= minSep || Math.abs(dy) >= minSep) continue;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > 0.0001 && dSq < minSep * minSep) {
+        const dist = Math.sqrt(dSq);
         const push = ((minSep - dist) / minSep) * 45 * dt;
         u.x += (dx / dist) * push;
         u.y += (dy / dist) * push;
@@ -3414,13 +3505,8 @@ export function stepSimulation(
     u.vy = 0;
 
     // Combat kills never mint in-game dollars (dollars only come from Market resource sales)
-    if (attackerFaction === state.controlledFaction && u.faction !== state.controlledFaction) {
+    if (attackerFaction === 'player' && u.faction !== 'player') {
       state.stats.enemyUnitsDefeated += 1;
-      if (state.mode === 'live') {
-        state.pendingLiveCoinsToCredit += 1;
-        state.stats.liveCoinsEarned += 1;
-        events.push({ type: 'coin', x: u.x, y: u.y });
-      }
     }
     state.hitstopTimer = Math.max(state.hitstopTimer, u.kind === 'tank' ? 0.055 : 0.035);
     state.cameraShake = Math.min(1, state.cameraShake + (u.kind === 'tank' ? 0.48 : 0.32));
@@ -3440,17 +3526,22 @@ export function stepSimulation(
     if (p.ttl <= 0) continue;
 
     let hit = false;
-    for (const u of state.units) {
-      if (u.isDead || !areFactionsHostile(state, p.faction, u.faction)) continue;
-      if (Math.hypot(u.x - p.x, u.y - p.y) <= u.radius + p.radius + 4) {
-        const inTrenchCover = state.buildings.some(
-          (tr) =>
-            tr.kind === 'trench' &&
-            tr.hp > 0 &&
-            tr.buildProgress >= 1 &&
-            !areFactionsHostile(state, u.faction, tr.faction) &&
-            Math.hypot(tr.x - u.x, tr.y - u.y) <= 76
-        );
+    for (const u of livingUnits) {
+      if (u.hp <= 0 || !isHostileFast(p.faction, u.faction)) continue;
+      const hitRad = u.radius + p.radius + 4;
+      const dx = u.x - p.x;
+      const dy = u.y - p.y;
+      if (Math.abs(dx) > hitRad || Math.abs(dy) > hitRad) continue;
+      if (dx * dx + dy * dy <= hitRad * hitRad) {
+        const inTrenchCover =
+          activeTrenches.length > 0 &&
+          activeTrenches.some(
+            (tr) =>
+              !isHostileFast(u.faction, tr.faction) &&
+              Math.abs(tr.x - u.x) <= 76 &&
+              Math.abs(tr.y - u.y) <= 76 &&
+              (tr.x - u.x) * (tr.x - u.x) + (tr.y - u.y) * (tr.y - u.y) <= 76 * 76
+          );
         const trenchScale = inTrenchCover ? 0.65 : 1;
 
         const appliedDamage =
@@ -3490,16 +3581,21 @@ export function stepSimulation(
 
           // Explosive blast wave hits tightly clustered nearby hostiles
           const blastRadius = p.kind === 'shell' ? 42 : 34;
-          for (const splashTarget of state.units) {
+          const blastRadiusSq = blastRadius * blastRadius;
+          for (const splashTarget of livingUnits) {
             if (
               splashTarget.id === u.id ||
-              splashTarget.isDead ||
-              !areFactionsHostile(state, p.faction, splashTarget.faction)
+              splashTarget.hp <= 0 ||
+              !isHostileFast(p.faction, splashTarget.faction)
             ) {
               continue;
             }
-            const sd = Math.hypot(splashTarget.x - p.x, splashTarget.y - p.y);
-            if (sd <= blastRadius) {
+            const sdx = splashTarget.x - p.x;
+            const sdy = splashTarget.y - p.y;
+            if (Math.abs(sdx) > blastRadius || Math.abs(sdy) > blastRadius) continue;
+            const sdSq = sdx * sdx + sdy * sdy;
+            if (sdSq <= blastRadiusSq) {
+              const sd = Math.sqrt(sdSq);
               splashTarget.hp -=
                 p.kind === 'shell' && splashTarget.kind !== 'tank' && sd <= 30
                   ? splashTarget.hp + 10
@@ -3519,13 +3615,15 @@ export function stepSimulation(
     }
 
     if (!hit) {
-      for (const b of state.buildings) {
-        if (b.hp <= 0 || !areFactionsHostile(state, p.faction, b.faction)) continue;
+      for (const b of livingBuildings) {
+        if (b.hp <= 0 || !isHostileFast(p.faction, b.faction)) continue;
         const dxB = p.x - b.x;
         const dyB = p.y - b.y;
+        const maxBound = b.width * 0.5 + b.height * 0.5 + p.radius + 16;
+        if (Math.abs(dxB) > maxBound || Math.abs(dyB) > maxBound) continue;
         const bAng = b.angle ?? 0;
-        const cosB = Math.cos(-bAng);
-        const sinB = Math.sin(-bAng);
+        const cosB = bAng ? Math.cos(-bAng) : 1;
+        const sinB = bAng ? Math.sin(-bAng) : 0;
         const lpx = bAng ? dxB * cosB - dyB * sinB : dxB;
         const lpy = bAng ? dxB * sinB + dyB * cosB : dyB;
         const halfBW = b.width * 0.5 + p.radius;
@@ -3543,8 +3641,8 @@ export function stepSimulation(
 
           let dmgToBuilding = p.damage;
           if (p.kind === 'shell') {
-            if (b.kind === 'farm' || b.kind === 'house') {
-              dmgToBuilding = Math.max(p.damage, b.maxHp); // 1 tank shot destroys farm or house
+            if (b.kind === 'farm' || b.kind === 'house' || b.kind === 'planted_flag') {
+              dmgToBuilding = Math.max(p.damage, b.maxHp); // 1 tank shot destroys farm, house, or planted flag
             } else if (b.kind === 'barracks') {
               dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 4)); // 4 tank shots destroy barracks
             } else if (b.kind === 'castle') {
@@ -3571,16 +3669,12 @@ export function stepSimulation(
           }
           if (b.hp <= 0) {
             b.hp = 0;
-
-            if (state.mode === 'live' && p.faction === state.controlledFaction && b.faction !== state.controlledFaction) {
-              const reward = b.kind === 'castle' ? 12 : 3;
-              state.pendingLiveCoinsToCredit += reward;
-              state.stats.liveCoinsEarned += reward;
-              events.push({ type: 'coin', x: b.x, y: b.y });
-            }
             if (b.kind === 'castle') {
               const fallenName = state.factionNames?.[b.faction] ?? FACTION_META[b.faction].labelFa;
               state.lastEventMessage = `قلعه ${fallenName} منهدم شد و از نقشه محو گردید!`;
+              state.lastEventCounter += 1;
+            } else if (b.kind === 'planted_flag' && b.faction === 'player') {
+              state.lastEventMessage = 'پرچم ثابت شما توسط دشمن نابود شد و متراژ زمین کاهش یافت!';
               state.lastEventCounter += 1;
             }
             state.hitstopTimer = Math.max(state.hitstopTimer, 0.055);
@@ -3638,15 +3732,12 @@ export function stepSimulation(
           registerFactionContact(state, b.faction, m.faction);
           if (b.hp <= 0) {
             b.hp = 0;
-            if (state.mode === 'live' && m.faction === state.controlledFaction) {
-              const reward = b.kind === 'castle' ? 12 : 3;
-              state.pendingLiveCoinsToCredit += reward;
-              state.stats.liveCoinsEarned += reward;
-              events.push({ type: 'coin', x: b.x, y: b.y });
-            }
             if (b.kind === 'castle') {
               const fallenName = state.factionNames?.[b.faction] ?? FACTION_META[b.faction].labelFa;
               state.lastEventMessage = `قلعه ${fallenName} با اصابت موشک منهدم شد!`;
+              state.lastEventCounter += 1;
+            } else if (b.kind === 'planted_flag' && b.faction === 'player') {
+              state.lastEventMessage = 'پرچم ثابت شما با اصابت موشک نابود شد و متراژ زمین کاهش یافت!';
               state.lastEventCounter += 1;
             }
           }
@@ -3666,11 +3757,16 @@ export function stepSimulation(
   }
   state.missiles = survivingMissiles;
 
-  // Cleanup defeated factions: when a castle reaches hp <= 0, the castle and its remaining structures vanish!
+  // Cleanup defeated factions: only when ALL castles of a faction reach hp <= 0 do its remaining structures vanish!
   const fallenFactions = new Set<Faction>();
   for (const b of state.buildings) {
     if (b.kind === 'castle' && b.hp <= 0) {
-      fallenFactions.add(b.faction);
+      const hasStandingCastle = state.buildings.some(
+        (other) => other.faction === b.faction && other.kind === 'castle' && other.hp > 0
+      );
+      if (!hasStandingCastle) {
+        fallenFactions.add(b.faction);
+      }
     }
   }
   if (fallenFactions.size > 0) {
@@ -3698,40 +3794,42 @@ export function stepSimulation(
   }
 
   state.units = state.units.filter((u) => !u.isDead || u.koTimer > 0);
-  state.selectedUnitIds = state.selectedUnitIds.filter((id) =>
-    state.units.some((u) => u.id === id && !u.isDead)
-  );
+  if (state.selectedUnitIds.length > 0) {
+    const aliveIds = new Set<string>();
+    for (const u of state.units) {
+      if (!u.isDead) aliveIds.add(u.id);
+    }
+    state.selectedUnitIds = state.selectedUnitIds.filter((id) => aliveIds.has(id));
+  }
   // Destroyed castles & buildings vanish completely from the map!
   state.buildings = state.buildings.filter((b) => b.hp > 0);
 
   const livingCastles = state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0);
+  const livingCastleFactions = new Set(livingCastles.map((b) => b.faction));
 
   // If only 2 (or fewer) survivors remain in the match, all remaining pacts/alliances
   // are completely dissolved and no new contracts can be signed until 1 winner remains.
-  if (livingCastles.length <= 2 && state.pacts.length > 0) {
+  if (livingCastleFactions.size <= 2 && state.pacts.length > 0) {
     state.pacts = [];
     state.lastEventMessage =
       'تنها ۲ فرمانده در میدان باقی مانده‌اند! تمام پیمان‌ها به‌طور کامل فسخ شد و امکان عقد قرارداد جدید وجود ندارد.';
     state.lastEventCounter += 1;
   }
 
-  // 8. Check Win / Loss Conditions for Controlled Faction
-  const myFaction = state.controlledFaction;
-  const myCastle = livingCastles.find((b) => b.faction === myFaction);
-  state.stats.playerCastleHp = Math.max(0, Math.round(myCastle?.hp ?? 0));
+  // 8. Check Win / Loss Conditions
+  const myFaction: Faction = 'player';
+  const myCastles = livingCastles.filter((b) => b.faction === myFaction);
+  state.stats.playerCastleHp = myCastles.reduce((sum, c) => sum + Math.round(c.hp), 0);
   state.stats.enemyCastles = buildEnemyCastleStatuses(
     state.buildings,
     state.activeEnemyFactions,
     state.factionCrests,
     state.aiDoctrines,
-    state.humanControlledFactions,
     state.factionNames
   );
   state.stats.enemyCastlesAlive = state.stats.enemyCastles.filter((c) => c.hp > 0).length;
 
-  const isAuthoritativeMpRoom = Boolean(state.roomCode && state.humanControlledFactions.length > 1);
-
-  if (!isAuthoritativeMpRoom && state.stats.playerCastleHp <= 0) {
+  if (state.stats.playerCastleHp <= 0) {
     state.phase = 'gameover';
     state.outcome = 'defeat';
     const layout = getFactionLayout(state, myFaction);
@@ -3740,16 +3838,11 @@ export function stepSimulation(
       x: layout.castleX,
       y: layout.castleY,
     });
-  } else if (livingCastles.length <= 1) {
+  } else if (livingCastleFactions.size <= 1) {
     state.phase = 'gameover';
-    state.outcome = myCastle ? 'victory' : 'defeat';
-    if (state.mode === 'live' && myCastle) {
-      state.pendingLiveCoinsToCredit += 20;
-      state.stats.liveCoinsEarned += 20;
-      events.push({ type: 'coin', x: state.worldWidth * 0.5, y: state.worldHeight * 0.5 });
-    }
+    state.outcome = myCastles.length > 0 ? 'victory' : 'defeat';
     events.push({
-      type: myCastle ? 'victory' : 'defeat',
+      type: myCastles.length > 0 ? 'victory' : 'defeat',
       x: state.worldWidth * 0.5,
       y: state.worldHeight * 0.5,
     });

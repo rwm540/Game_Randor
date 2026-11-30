@@ -9,7 +9,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Store,
-  Swords,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,13 +18,11 @@ import {
   formatGameDollars,
   getSystemResourcePrices,
 } from '../game/economy';
-import { FACTION_META } from '../game/rtsEngine';
 import {
   CrestId,
   EnemyFaction,
   Faction,
   LanguageCode,
-  MarketListing,
   PactKind,
   ResourceNodeKind,
   Resources,
@@ -38,7 +35,6 @@ interface DiplomacyMarketModalProps {
   initialTab: 'diplomacy' | 'market';
   hud: HudSnapshot;
   resources: Resources;
-  p2pListings: MarketListing[];
   onSignPact: (targetFaction: Faction, kind: PactKind, durationMinutes: number) => void;
   onBreakPact: (targetFaction: Faction) => void;
   onSystemTrade: (resource: ResourceNodeKind, side: 'buy' | 'sell', quantity: number) => void;
@@ -51,13 +47,6 @@ interface DiplomacyMarketModalProps {
   }) => { ok: boolean; reason?: string };
   onToggleAutoTradeRule: (ruleId: string) => void;
   onRemoveAutoTradeRule: (ruleId: string) => void;
-  onCreateP2PListing: (
-    resource: ResourceNodeKind,
-    quantity: number,
-    priceDollars: number
-  ) => Promise<{ ok: boolean; error?: string }>;
-  onBuyP2PListing: (listing: MarketListing) => Promise<{ ok: boolean; error?: string }>;
-  onCancelP2PListing: (listingId: string) => Promise<void>;
   onTransferToAlliedBase?: (targetBuildingId: string) => void;
   onClose: () => void;
 }
@@ -241,16 +230,12 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   initialTab,
   hud,
   resources,
-  p2pListings,
   onSignPact,
   onBreakPact,
   onSystemTrade,
   onUpsertAutoTradeRule,
   onToggleAutoTradeRule,
   onRemoveAutoTradeRule,
-  onCreateP2PListing,
-  onBuyP2PListing,
-  onCancelP2PListing,
   onTransferToAlliedBase,
   onClose,
 }) => {
@@ -264,17 +249,11 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
   const [autoThreshold, setAutoThreshold] = useState<string>('1000');
   const [autoQty, setAutoQty] = useState<string>('800');
   const [autoFeedback, setAutoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [p2pResource, setP2pResource] = useState<ResourceNodeKind>('wood');
-  const [p2pQty, setP2pQty] = useState<string>('100');
-  const [p2pPrice, setP2pPrice] = useState<string>(hud.mode === 'demo' ? '1000' : '0.5');
-  const [marketFeedback, setMarketFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
 
-  const myFaction = hud.controlledFaction || 'player';
+  const myFaction: Faction = 'player';
   const diplomacyLocked = hud.livingCastlesCount <= 2;
   const sysPrices = getSystemResourcePrices(hud.mode, Math.floor(hud.elapsedSeconds / 15));
 
-  // Build full rival list (including 'player' slot when local user controls enemy_1 in multiplayer)
   const rivals: Array<{
     faction: Faction;
     name: string;
@@ -282,33 +261,14 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
     maxHp: number;
     crestId: CrestId;
     doctrine: string;
-    isHuman: boolean;
-  }> = [];
-
-  if (myFaction !== 'player') {
-    rivals.push({
-      faction: 'player',
-      name: hud.factionNames?.player || FACTION_META.player.labelFa,
-      hp: 1400,
-      maxHp: 1400,
-      crestId: 'crest5',
-      doctrine: 'Human',
-      isHuman: true,
-    });
-  }
-
-  for (const ec of hud.enemyCastles) {
-    if (ec.faction === myFaction) continue;
-    rivals.push({
-      faction: ec.faction,
-      name: hud.factionNames?.[ec.faction] || ec.labelFa,
-      hp: ec.hp,
-      maxHp: ec.maxHp,
-      crestId: ec.crestId,
-      doctrine: ec.isHuman ? 'Human' : ec.doctrine,
-      isHuman: Boolean(ec.isHuman),
-    });
-  }
+  }> = hud.enemyCastles.map((ec) => ({
+    faction: ec.faction,
+    name: hud.factionNames?.[ec.faction] || ec.labelFa,
+    hp: ec.hp,
+    maxHp: ec.maxHp,
+    crestId: ec.crestId,
+    doctrine: ec.doctrine,
+  }));
 
   const getPactFor = (target: Faction) =>
     hud.pacts.find(
@@ -317,40 +277,13 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
         (p.factionA === target && p.factionB === myFaction)
     );
 
-  const getTermsFor = (target: Faction) => {
-    if (target === 'player') {
-      return {
-        peaceCostPerMinResources: { water: 15, wheat: 15, wood: 15, stone: 12 },
-        peaceCostPerMinDollars: hud.mode === 'demo' ? 2500 : 4,
-        allianceResources: { water: 220, wheat: 220, wood: 240, stone: 220 },
-        allianceDollars: hud.mode === 'demo' ? 35000 : 50,
-      };
-    }
-    return hud.diplomacyTerms?.[target as EnemyFaction] ?? {
+  const getTermsFor = (target: Faction) =>
+    hud.diplomacyTerms?.[target as EnemyFaction] ?? {
       peaceCostPerMinResources: { water: 16, wheat: 16, wood: 16, stone: 14 },
-      peaceCostPerMinDollars: hud.mode === 'demo' ? 2500 : 4,
+      peaceCostPerMinDollars: 2500,
       allianceResources: { water: 230, wheat: 230, wood: 260, stone: 240 },
-      allianceDollars: hud.mode === 'demo' ? 35000 : 50,
+      allianceDollars: 35000,
     };
-  };
-
-  const handlePostP2P = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMarketFeedback(null);
-    const qty = Math.floor(Number(p2pQty) || 0);
-    const price = Number(p2pPrice) || 0;
-    setBusy(true);
-    try {
-      const res = await onCreateP2PListing(p2pResource, qty, price);
-      if (res.ok) {
-        setMarketFeedback({ ok: true, text: `${qty} ${getResourceLabel(lang, p2pResource)} → $${price}` });
-      } else {
-        setMarketFeedback({ ok: false, text: res.error || 'Error' });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleAddAutoRule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -378,24 +311,6 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
     } else if (nextSide === 'sell' && autoThreshold === '150' && autoQty === '200') {
       setAutoThreshold('1000');
       setAutoQty('800');
-    }
-  };
-
-  const handleBuyP2P = async (listing: MarketListing) => {
-    setMarketFeedback(null);
-    setBusy(true);
-    try {
-      const res = await onBuyP2PListing(listing);
-      if (res.ok) {
-        setMarketFeedback({
-          ok: true,
-          text: `+${listing.quantity} ${getResourceLabel(lang, listing.resource)}`,
-        });
-      } else {
-        setMarketFeedback({ ok: false, text: res.error || 'Error' });
-      }
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -561,7 +476,7 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
                               {rival.name}
                             </div>
                             <div className="text-[10px] font-mono-num text-[#57534E]">
-                              {rival.isHuman ? 'HUMAN' : `AI: ${rival.doctrine.toUpperCase()}`} · HP {rival.hp}
+                              AI: {rival.doctrine.toUpperCase()} · HP {rival.hp}
                             </div>
                           </div>
                         </div>
@@ -983,153 +898,6 @@ export const DiplomacyMarketModal: React.FC<DiplomacyMarketModalProps> = ({
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              {/* MARKET SECTION 3: LIVE PLAYER-TO-PLAYER (P2P) ORDER BOOK */}
-              <div className="p-3 bg-white border border-[#24221C] flex flex-col gap-2.5" style={{ borderRadius: '6px' }}>
-                <div className="flex items-center justify-between border-b border-[#24221C]/15 pb-2">
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#24221C]">
-                    <Swords className="w-4 h-4 text-[#7C3AED]" />
-                    <span>{dict.p2pMarketTab}</span>
-                  </div>
-                  <span className="text-[11px] font-mono-num text-[#57534E]">
-                    ({p2pListings.length})
-                  </span>
-                </div>
-
-                <form onSubmit={handlePostP2P} className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
-                  <div className="flex flex-col gap-1">
-                    <label htmlFor="p2p-res-select" className="text-[11px] font-semibold text-[#3E3A30]">
-                      {getResourceLabel(lang, p2pResource)}
-                    </label>
-                    <select
-                      id="p2p-res-select"
-                      data-testid="p2p-resource-select"
-                      value={p2pResource}
-                      onChange={(e) => setP2pResource(e.target.value as ResourceNodeKind)}
-                      className="px-2 py-1.5 bg-[#F9F7F2] border border-[#24221C] text-xs font-bold"
-                      style={{ borderRadius: '5px' }}
-                    >
-                      {RESOURCE_LIST.map((rk) => (
-                        <option key={rk} value={rk}>
-                          {getResourceLabel(lang, rk)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label htmlFor="p2p-qty-input" className="text-[11px] font-semibold text-[#3E3A30]">
-                      {dict.quantityLabel}
-                    </label>
-                    <input
-                      id="p2p-qty-input"
-                      data-testid="p2p-qty-input"
-                      type="number"
-                      min={10}
-                      max={5000}
-                      value={p2pQty}
-                      onChange={(e) => setP2pQty(e.target.value)}
-                      className="px-2 py-1.5 bg-[#F9F7F2] border border-[#24221C] text-xs font-mono-num"
-                      style={{ borderRadius: '5px' }}
-                      dir="ltr"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label htmlFor="p2p-price-input" className="text-[11px] font-semibold text-[#3E3A30]">
-                      {dict.priceLabel}
-                    </label>
-                    <input
-                      id="p2p-price-input"
-                      data-testid="p2p-price-input"
-                      type="number"
-                      min={0.1}
-                      step="0.5"
-                      value={p2pPrice}
-                      onChange={(e) => setP2pPrice(e.target.value)}
-                      className="px-2 py-1.5 bg-[#F9F7F2] border border-[#24221C] text-xs font-mono-num"
-                      style={{ borderRadius: '5px' }}
-                      dir="ltr"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    data-testid="p2p-post-btn"
-                    className="py-1.5 px-3 bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-xs font-bold border border-[#24221C] cursor-pointer"
-                    style={{ borderRadius: '5px' }}
-                  >
-                    {dict.postListingBtn}
-                  </button>
-                </form>
-
-                {marketFeedback && (
-                  <p
-                    className={`text-xs font-bold ${
-                      marketFeedback.ok ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                    }`}
-                  >
-                    {marketFeedback.text}
-                  </p>
-                )}
-
-                <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto">
-                  {p2pListings.length === 0 ? (
-                    <div className="text-xs text-[#57534E] text-center py-3 bg-[#F9F7F2] border border-dashed border-[#24221C]/30">
-                      —
-                    </div>
-                  ) : (
-                    p2pListings.map((lst) => {
-                      const isOwn = lst.sellerName === hud.demoPlayerName;
-                      return (
-                        <div
-                          key={lst.id}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#F9F7F2] border border-[#24221C]/30 text-xs"
-                          style={{ borderRadius: '5px' }}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-bold text-[#24221C] truncate">{lst.sellerName}</span>
-                            <span className="font-mono-num font-bold text-[#1D4ED8]">
-                              {lst.quantity} {getResourceLabel(lang, lst.resource)}
-                            </span>
-                            <span className="text-[10px] uppercase px-1 bg-[#EDE7DA] border border-[#24221C]/20">
-                              {lst.mode}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="font-mono-num font-bold text-[#15803D] flex items-center gap-1" dir="ltr">
-                              <img src={COIN_ICON_SRC} alt="$" className="w-3.5 h-3.5" />
-                              {formatGameDollars(lst.priceDollars, lst.mode)}
-                            </span>
-                            {isOwn ? (
-                              <button
-                                type="button"
-                                onClick={() => onCancelP2PListing(lst.id)}
-                                className="px-2 py-1 bg-white hover:bg-[#FEE2E2] border border-[#24221C] text-[11px] font-bold cursor-pointer"
-                                style={{ borderRadius: '4px' }}
-                              >
-                                ×
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                data-testid={`p2p-buy-${lst.id}`}
-                                onClick={() => handleBuyP2P(lst)}
-                                className="px-2.5 py-1 bg-[#15803D] hover:bg-[#166534] text-white text-[11px] font-bold border border-[#24221C] cursor-pointer"
-                                style={{ borderRadius: '4px' }}
-                              >
-                                {dict.buyBtn}
-                              </button>
-                            )}
                           </div>
                         </div>
                       );

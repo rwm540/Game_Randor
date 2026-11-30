@@ -6,6 +6,7 @@ import {
   areFactionsHostile,
   clearUnitSelection,
   computeFactionWorkforceStats,
+  computeFlagBearerRadius,
   countFactionUnits,
   demolishBuilding,
   findFriendlyPlacedMissileAt,
@@ -67,9 +68,6 @@ export interface HudSnapshot {
   terrainSeed: number;
   difficulty: DifficultyLevel;
   playerCrestId: CrestId;
-  controlledFaction: Faction;
-  roomCode: string | null;
-  humanControlledFactions: Faction[];
   factionNames: Partial<Record<Faction, string>>;
   water: number;
   wheat: number;
@@ -83,6 +81,8 @@ export interface HudSnapshot {
   workforceEffPct: number;
   rationPct: number;
   selectedUnitCount: number;
+  selectedFlagBearerId: string | null;
+  selectedFlagBearerCount: number;
   selectedBuildingId: string | null;
   selectedBuildingKind: BuildingKind | null;
   selectedBuildingName: string | null;
@@ -114,8 +114,6 @@ export interface HudSnapshot {
   unitsTrained: number;
   enemyUnitsDefeated: number;
   buildingsConstructed: number;
-  coinsSpent: number;
-  liveCoinsEarned: number;
   eventMessage: string;
   autoTradeRules: AutoTradeRule[];
   enemyAutoTradeActiveCount: number;
@@ -133,20 +131,6 @@ interface BattlefieldCanvasProps {
   onTogglePause: () => void;
   onToggleMute: () => void;
   onRestart: () => void;
-  onPlaceBuildingCmd?: (
-    kind: BuildingKind,
-    x: number,
-    y: number,
-    angle?: number,
-    prevSegmentId?: string | null
-  ) => void;
-  onMoveUnitsCmd?: (unitIds: string[], x: number, y: number) => void;
-  onSetRallyCmd?: (buildingId: string, x: number, y: number) => void;
-  onDemolishBuildingCmd?: (buildingId: string) => void;
-  onLaunchMissileCmd?: (kind: MissileKind, x: number, y: number) => void;
-  onPlaceMissileCmd?: (kind: MissileKind, x: number, y: number) => void;
-  onFireMissileCmd?: (padId: string, x: number, y: number) => void;
-  onTransferUnitsCmd?: (unitIds: string[], targetBuildingId: string) => void;
   cameraRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>;
 }
 
@@ -177,10 +161,22 @@ function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: nu
 }
 
 export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
-  const myFaction = state.controlledFaction || 'player';
+  const myFaction: Faction = 'player';
   const pLayout = getFactionLayout(state, myFaction);
-  const pCastle = state.buildings.find((b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0);
+  const myCastles = state.buildings.filter(
+    (b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0
+  );
+  const pCastle = myCastles[0];
+  const totalPlayerCastleHp = myCastles.reduce((sum, c) => sum + c.hp, 0);
+  const totalPlayerCastleMaxHp = myCastles.reduce((sum, c) => sum + c.maxHp, 0);
   const selBuilding = state.buildings.find((b) => b.id === state.selectedBuildingId && b.hp > 0);
+  const selectedFlagBearers = state.units.filter(
+    (u) =>
+      state.selectedUnitIds.includes(u.id) &&
+      u.faction === myFaction &&
+      !u.isDead &&
+      u.kind === 'flag_bearer'
+  );
   const ownBarracks = state.buildings.filter(
     (b) => b.faction === myFaction && b.kind === 'barracks' && b.hp > 0
   );
@@ -216,13 +212,14 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
   const autoTradeRules = (state.factionAutoTradeRules?.[myFaction] ?? []).map((r) => ({ ...r }));
   let enemyAutoTradeActiveCount = 0;
   for (const ef of state.activeEnemyFactions) {
-    if (ef === myFaction) continue;
     const alive = state.buildings.some((b) => b.faction === ef && b.kind === 'castle' && b.hp > 0);
     if (!alive) continue;
     const efRules = state.factionAutoTradeRules?.[ef] ?? [];
     enemyAutoTradeActiveCount += efRules.filter((r) => r.enabled).length;
   }
-  getTerritoryContours(state);
+  if (cachedTerritoryAreas.size === 0 || cachedTerritorySeed !== state.terrainSeed) {
+    getTerritoryContours(state);
+  }
   const territoryAreaSqM = cachedTerritoryAreas.get(myFaction) ?? 0;
   return {
     mode: state.mode,
@@ -234,9 +231,6 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     terrainSeed: state.terrainSeed,
     difficulty: state.difficulty,
     playerCrestId: state.factionCrests?.[myFaction] ?? state.playerCrestId,
-    controlledFaction: myFaction,
-    roomCode: state.roomCode ?? null,
-    humanControlledFactions: state.humanControlledFactions ?? ['player'],
     factionNames: state.factionNames ?? {},
     water: Math.round(pRes.water),
     wheat: Math.round(pRes.wheat),
@@ -250,6 +244,8 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     workforceEffPct: Math.round(wf.workforceEfficiency * 100),
     rationPct: Math.round((state.factionRationEfficiency[myFaction] ?? 1) * 100),
     selectedUnitCount: state.selectedUnitIds.length,
+    selectedFlagBearerId: selectedFlagBearers[0]?.id ?? null,
+    selectedFlagBearerCount: selectedFlagBearers.length,
     selectedBuildingId: selBuilding ? selBuilding.id : null,
     selectedBuildingKind: selBuilding ? selBuilding.kind : null,
     selectedBuildingName: selBuilding
@@ -271,11 +267,14 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     alliedBarracks,
     deployBatchSize: state.deployBatchSize,
     queueCount: state.trainingQueue.filter((q) => q.faction === myFaction).length,
-    playerCastleHp: Math.round(pCastle?.hp ?? 0),
-    playerCastleMaxHp: pCastle?.maxHp ?? BUILDING_BLUEPRINTS.castle.maxHp,
+    playerCastleHp: Math.round(totalPlayerCastleHp),
+    playerCastleMaxHp:
+      totalPlayerCastleMaxHp > 0 ? totalPlayerCastleMaxHp : BUILDING_BLUEPRINTS.castle.maxHp,
     enemyCount: state.stats.enemyCount,
     enemyCastlesAlive: state.stats.enemyCastlesAlive,
-    livingCastlesCount: state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).length,
+    livingCastlesCount: new Set(
+      state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).map((b) => b.faction)
+    ).size,
     enemyCastles: state.stats.enemyCastles,
     pacts: state.pacts ?? [],
     diplomacyTerms: state.diplomacyTerms,
@@ -285,8 +284,6 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     unitsTrained: state.stats.unitsTrained,
     enemyUnitsDefeated: state.stats.enemyUnitsDefeated,
     buildingsConstructed: state.stats.buildingsConstructed,
-    coinsSpent: state.stats.coinsSpent,
-    liveCoinsEarned: state.stats.liveCoinsEarned,
     eventMessage: state.lastEventMessage,
     autoTradeRules,
     enemyAutoTradeActiveCount,
@@ -327,14 +324,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
   onTogglePause,
   onToggleMute,
   onRestart,
-  onPlaceBuildingCmd,
-  onMoveUnitsCmd,
-  onSetRallyCmd,
-  onDemolishBuildingCmd,
-  onLaunchMissileCmd,
-  onPlaceMissileCmd,
-  onFireMissileCmd,
-  onTransferUnitsCmd,
   cameraRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -350,14 +339,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onTogglePause,
     onToggleMute,
     onRestart,
-    onPlaceBuildingCmd,
-    onMoveUnitsCmd,
-    onSetRallyCmd,
-    onDemolishBuildingCmd,
-    onLaunchMissileCmd,
-    onPlaceMissileCmd,
-    onFireMissileCmd,
-    onTransferUnitsCmd,
   });
   callbacksRef.current = {
     onHudSync,
@@ -365,14 +346,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     onTogglePause,
     onToggleMute,
     onRestart,
-    onPlaceBuildingCmd,
-    onMoveUnitsCmd,
-    onSetRallyCmd,
-    onDemolishBuildingCmd,
-    onLaunchMissileCmd,
-    onPlaceMissileCmd,
-    onFireMissileCmd,
-    onTransferUnitsCmd,
   };
 
   useEffect(() => {
@@ -483,7 +456,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           cameraRef.current.x = world.worldWidth * 0.5;
           cameraRef.current.y = world.worldHeight * 0.5;
         } else {
-          const pLayout = getFactionLayout(world, world.controlledFaction || 'player');
+          const pLayout = getFactionLayout(world, 'player');
           const basePlayingZoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, fitZoom * 2.1));
           cameraRef.current.zoom = basePlayingZoom;
           cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
@@ -516,7 +489,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     };
 
     const triggerMoveOrder = (state: RtsMatchState, wx: number, wy: number) => {
-      const myFaction = state.controlledFaction || 'player';
+      const myFaction: Faction = 'player';
       const validIds = state.selectedUnitIds.filter((id) =>
         state.units.some((u) => u.id === id && u.faction === myFaction && !u.isDead)
       );
@@ -541,29 +514,17 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       pointerState.targetReticleTimer = 0.7;
       pointerState.targetReticleHostile = hitEnemyUnit || hitEnemyBld;
 
-      if (state.roomCode && callbacksRef.current.onMoveUnitsCmd) {
-        callbacksRef.current.onMoveUnitsCmd(validIds, wx, wy);
-      } else {
-        issueMoveArcCommand(state, validIds, wx, wy, myFaction);
-      }
+      issueMoveArcCommand(state, validIds, wx, wy, myFaction);
       gameAudio.playBuild();
       callbacksRef.current.onHudSync(buildHudSnapshot(state));
     };
 
     const handleTapOrClick = (wx: number, wy: number) => {
       const state = matchRef.current;
-      const myFaction = state.controlledFaction || 'player';
+      const myFaction: Faction = 'player';
 
       if (state.activeMissileKind) {
         const mKind = state.activeMissileKind;
-        if (state.roomCode && callbacksRef.current.onPlaceMissileCmd) {
-          callbacksRef.current.onPlaceMissileCmd(mKind, wx, wy);
-          state.activeMissileKind = null;
-          gameAudio.playBuild();
-          spawnPopup(popups, wx, wy, '🎯', '#B91C1C');
-          callbacksRef.current.onHudSync(buildHudSnapshot(state));
-          return;
-        }
         const padRes = placeMissilePad(state, mKind, myFaction, wx, wy);
         if (padRes.ok) {
           gameAudio.playBuild();
@@ -593,14 +554,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
         }
-        if (state.roomCode && callbacksRef.current.onFireMissileCmd) {
-          callbacksRef.current.onFireMissileCmd(state.selectedMissileId, wx, wy);
-          state.selectedMissileId = null;
-          gameAudio.playMissileLaunch();
-          spawnPopup(popups, wx, wy, '🚀', '#B91C1C');
-          callbacksRef.current.onHudSync(buildHudSnapshot(state));
-          return;
-        }
         const fireRes = firePlacedMissile(state, state.selectedMissileId, myFaction, wx, wy);
         if (fireRes.ok) {
           gameAudio.playMissileLaunch();
@@ -622,14 +575,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const tangentAngle = keepBuildMode
           ? Math.atan2(wy - (myCastle?.y ?? wy), wx - (myCastle?.x ?? wx)) + Math.PI * 0.5
           : undefined;
-        if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
-          callbacksRef.current.onPlaceBuildingCmd(bKind, wx, wy, tangentAngle, null);
-          if (!keepBuildMode) state.activeBuildMode = null;
-          gameAudio.playBuild();
-          spawnPopup(popups, wx, wy, BUILDING_BLUEPRINTS[bKind]?.labelEn || 'Build', '#1D4ED8');
-          callbacksRef.current.onHudSync(buildHudSnapshot(state));
-          return;
-        }
         const result = placeBuilding(state, bKind, myFaction, wx, wy, keepBuildMode, {
           angle: tangentAngle,
           prevSegmentId: null,
@@ -693,19 +638,14 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
             Math.abs(b.y - wy) <= b.height * 0.52
         );
         if (clickedAllyBarracks) {
-          if (state.roomCode && callbacksRef.current.onTransferUnitsCmd) {
-            callbacksRef.current.onTransferUnitsCmd(state.selectedUnitIds, clickedAllyBarracks.id);
+          const tr = transferUnitsToAlliedBase(
+            state,
+            state.selectedUnitIds,
+            clickedAllyBarracks.id,
+            myFaction
+          );
+          if (tr.ok) {
             spawnPopup(popups, clickedAllyBarracks.x, clickedAllyBarracks.y, '⇄', '#1D4ED8');
-          } else {
-            const tr = transferUnitsToAlliedBase(
-              state,
-              state.selectedUnitIds,
-              clickedAllyBarracks.id,
-              myFaction
-            );
-            if (tr.ok) {
-              spawnPopup(popups, clickedAllyBarracks.x, clickedAllyBarracks.y, '⇄', '#1D4ED8');
-            }
           }
           gameAudio.playBuild();
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
@@ -717,7 +657,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
     const handleMouseDown = (e: MouseEvent) => {
       const state = matchRef.current;
-      const myFaction = state.controlledFaction || 'player';
+      const myFaction: Faction = 'player';
       if (state.phase !== 'playing') return;
       const { sx, sy, wx, wy } = screenToWorld(e.clientX, e.clientY);
       pointerState.hoverWorldX = wx;
@@ -766,11 +706,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
               Math.abs(b.y - wy) <= b.height * 0.52
           );
           if (clickedAllyBarracks) {
-            if (state.roomCode && callbacksRef.current.onTransferUnitsCmd) {
-              callbacksRef.current.onTransferUnitsCmd(state.selectedUnitIds, clickedAllyBarracks.id);
-            } else {
-              transferUnitsToAlliedBase(state, state.selectedUnitIds, clickedAllyBarracks.id, myFaction);
-            }
+            transferUnitsToAlliedBase(state, state.selectedUnitIds, clickedAllyBarracks.id, myFaction);
             spawnPopup(popups, clickedAllyBarracks.x, clickedAllyBarracks.y, '⇄', '#1D4ED8');
             callbacksRef.current.onHudSync(buildHudSnapshot(state));
             return;
@@ -792,9 +728,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           const ry = Math.max(80, Math.min(state.worldHeight - 80, wy));
           selectedBld.rallyX = rx;
           selectedBld.rallyY = ry;
-          if (state.roomCode && callbacksRef.current.onSetRallyCmd) {
-            callbacksRef.current.onSetRallyCmd(selectedBld.id, rx, ry);
-          }
           pointerState.targetReticleX = rx;
           pointerState.targetReticleY = ry;
           pointerState.targetReticleTimer = 0.65;
@@ -857,35 +790,25 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const stepLen = bKind === 'wall' ? 34 : 38;
         let dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
         if (dist >= stepLen) {
-          const myFacNow = state.controlledFaction || 'player';
+          const myFacNow: Faction = 'player';
           while (dist >= stepLen) {
             const ang = Math.atan2(
               wy - pointerState.lastBuildDragY,
               wx - pointerState.lastBuildDragX
             );
             if (pointerState.dragBuildCount === 0) {
-              if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
-                callbacksRef.current.onPlaceBuildingCmd(
-                  bKind,
-                  pointerState.lastBuildDragX,
-                  pointerState.lastBuildDragY,
-                  ang,
-                  null
-                );
-              } else {
-                const firstRes = placeBuilding(
-                  state,
-                  bKind,
-                  myFacNow,
-                  pointerState.lastBuildDragX,
-                  pointerState.lastBuildDragY,
-                  true,
-                  { angle: ang, prevSegmentId: null }
-                );
-                if (firstRes.ok && firstRes.building) {
-                  pointerState.lastBuildSegmentId = firstRes.building.id;
-                  gameAudio.playBuild();
-                }
+              const firstRes = placeBuilding(
+                state,
+                bKind,
+                myFacNow,
+                pointerState.lastBuildDragX,
+                pointerState.lastBuildDragY,
+                true,
+                { angle: ang, prevSegmentId: null }
+              );
+              if (firstRes.ok && firstRes.building) {
+                pointerState.lastBuildSegmentId = firstRes.building.id;
+                gameAudio.playBuild();
               }
               pointerState.dragBuildCount += 1;
             }
@@ -893,24 +816,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
             const ny = pointerState.lastBuildDragY + Math.sin(ang) * stepLen;
             pointerState.lastBuildDragX = nx;
             pointerState.lastBuildDragY = ny;
-            if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
-              callbacksRef.current.onPlaceBuildingCmd(
-                bKind,
-                nx,
-                ny,
-                ang,
-                pointerState.lastBuildSegmentId
-              );
+            const nextRes = placeBuilding(state, bKind, myFacNow, nx, ny, true, {
+              angle: ang,
+              prevSegmentId: pointerState.lastBuildSegmentId,
+            });
+            if (nextRes.ok && nextRes.building) {
+              pointerState.lastBuildSegmentId = nextRes.building.id;
               gameAudio.playBuild();
-            } else {
-              const nextRes = placeBuilding(state, bKind, myFacNow, nx, ny, true, {
-                angle: ang,
-                prevSegmentId: pointerState.lastBuildSegmentId,
-              });
-              if (nextRes.ok && nextRes.building) {
-                pointerState.lastBuildSegmentId = nextRes.building.id;
-                gameAudio.playBuild();
-              }
             }
             pointerState.dragBuildCount += 1;
             dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
@@ -956,7 +868,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const cam = cameraRef.current;
         const x1 = (pointerState.dragStartScreenX - viewW * 0.5) / cam.zoom + cam.x;
         const y1 = (pointerState.dragStartScreenY - viewH * 0.5) / cam.zoom + cam.y;
-        const myFaction = state.controlledFaction || 'player';
+        const myFaction: Faction = 'player';
         state.selectedUnitIds = selectUnitsInWorldRect(state, x1, y1, wx, wy, myFaction);
         callbacksRef.current.onHudSync(buildHudSnapshot(state));
         return;
@@ -1132,35 +1044,25 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           const stepLen = bKind === 'wall' ? 34 : 38;
           let dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
           if (dist >= stepLen) {
-            const myFacNow = state.controlledFaction || 'player';
+            const myFacNow: Faction = 'player';
             while (dist >= stepLen) {
               const ang = Math.atan2(
                 wy - pointerState.lastBuildDragY,
                 wx - pointerState.lastBuildDragX
               );
               if (pointerState.dragBuildCount === 0) {
-                if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
-                  callbacksRef.current.onPlaceBuildingCmd(
-                    bKind,
-                    pointerState.lastBuildDragX,
-                    pointerState.lastBuildDragY,
-                    ang,
-                    null
-                  );
-                } else {
-                  const firstRes = placeBuilding(
-                    state,
-                    bKind,
-                    myFacNow,
-                    pointerState.lastBuildDragX,
-                    pointerState.lastBuildDragY,
-                    true,
-                    { angle: ang, prevSegmentId: null }
-                  );
-                  if (firstRes.ok && firstRes.building) {
-                    pointerState.lastBuildSegmentId = firstRes.building.id;
-                    gameAudio.playBuild();
-                  }
+                const firstRes = placeBuilding(
+                  state,
+                  bKind,
+                  myFacNow,
+                  pointerState.lastBuildDragX,
+                  pointerState.lastBuildDragY,
+                  true,
+                  { angle: ang, prevSegmentId: null }
+                );
+                if (firstRes.ok && firstRes.building) {
+                  pointerState.lastBuildSegmentId = firstRes.building.id;
+                  gameAudio.playBuild();
                 }
                 pointerState.dragBuildCount += 1;
               }
@@ -1168,24 +1070,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
               const ny = pointerState.lastBuildDragY + Math.sin(ang) * stepLen;
               pointerState.lastBuildDragX = nx;
               pointerState.lastBuildDragY = ny;
-              if (state.roomCode && callbacksRef.current.onPlaceBuildingCmd) {
-                callbacksRef.current.onPlaceBuildingCmd(
-                  bKind,
-                  nx,
-                  ny,
-                  ang,
-                  pointerState.lastBuildSegmentId
-                );
+              const nextRes = placeBuilding(state, bKind, myFacNow, nx, ny, true, {
+                angle: ang,
+                prevSegmentId: pointerState.lastBuildSegmentId,
+              });
+              if (nextRes.ok && nextRes.building) {
+                pointerState.lastBuildSegmentId = nextRes.building.id;
                 gameAudio.playBuild();
-              } else {
-                const nextRes = placeBuilding(state, bKind, myFacNow, nx, ny, true, {
-                  angle: ang,
-                  prevSegmentId: pointerState.lastBuildSegmentId,
-                });
-                if (nextRes.ok && nextRes.building) {
-                  pointerState.lastBuildSegmentId = nextRes.building.id;
-                  gameAudio.playBuild();
-                }
               }
               pointerState.dragBuildCount += 1;
               dist = Math.hypot(wx - pointerState.lastBuildDragX, wy - pointerState.lastBuildDragY);
@@ -1280,7 +1171,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           const cam = cameraRef.current;
           const x1 = (pointerState.dragStartScreenX - viewW * 0.5) / cam.zoom + cam.x;
           const y1 = (pointerState.dragStartScreenY - viewH * 0.5) / cam.zoom + cam.y;
-          const myFaction = state.controlledFaction || 'player';
+          const myFaction: Faction = 'player';
           state.selectedUnitIds = selectUnitsInWorldRect(state, x1, y1, wx, wy, myFaction);
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
         } else if (state.phase === 'playing') {
@@ -1331,17 +1222,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       }
 
       if ((code === 'Delete' || code === 'Backspace') && state.phase === 'playing' && state.selectedBuildingId) {
-        const myFac = state.controlledFaction || 'player';
+        const myFac: Faction = 'player';
         const sel = state.buildings.find(
           (b) => b.id === state.selectedBuildingId && b.faction === myFac && b.kind !== 'castle' && b.hp > 0
         );
         if (sel) {
           e.preventDefault();
-          if (state.roomCode && callbacksRef.current.onDemolishBuildingCmd) {
-            callbacksRef.current.onDemolishBuildingCmd(sel.id);
-          } else {
-            demolishBuilding(state, sel.id, myFac);
-          }
+          demolishBuilding(state, sel.id, myFac);
           spawnPopup(popups, sel.x, sel.y, '✕', '#B91C1C');
           callbacksRef.current.onHudSync(buildHudSnapshot(state));
           return;
@@ -1354,7 +1241,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         callbacksRef.current.onRestart();
       } else if (code === 'KeyA' && (e.ctrlKey || e.metaKey) && state.phase === 'playing') {
         e.preventDefault();
-        const myFaction = state.controlledFaction || 'player';
+        const myFaction: Faction = 'player';
         state.selectedUnitIds = state.units
           .filter((u) => u.faction === myFaction && !u.isDead)
           .map((u) => u.id);
@@ -1400,9 +1287,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     let rafId = 0;
     let timeoutId: number | null = null;
     let disposed = false;
-    const seenMpProjectileIds = new Set<string>();
-    const seenMpMissiles = new Map<string, { x: number; y: number }>();
-    const seenMpDeadUnitIds = new Set<string>();
 
     const loop = (now: number) => {
       if (disposed) return;
@@ -1436,7 +1320,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       const inAudioZone = (wx: number, wy: number) =>
         isWorldPointInCameraAudioZone(wx, wy, camX, camY, camZoom, viewW, viewH);
 
-      if (state.phase === 'playing' && !state.roomCode) {
+      if (state.phase === 'playing') {
         const { events } = stepSimulation(state, dt, particles);
         for (const ev of events) {
           const audible = inAudioZone(ev.x, ev.y);
@@ -1449,9 +1333,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           } else if (ev.type === 'build') {
             if (audible) gameAudio.playBuild();
             spawnPopup(popups, ev.x, ev.y - 24, '✓', '#1D4ED8');
-          } else if (ev.type === 'coin') {
-            gameAudio.playCoin();
-            spawnPopup(popups, ev.x, ev.y - 18, '+$0.50', '#15803D');
           } else if (ev.type === 'explosion') {
             if (audible) gameAudio.playExplosion(Boolean(ev.heavy));
             for (let ei = 0; ei < explosions.length; ei++) {
@@ -1469,44 +1350,6 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           } else if (ev.type === 'victory') gameAudio.playFanfare(true);
           else if (ev.type === 'defeat') gameAudio.playFanfare(false);
         }
-      } else if (state.phase === 'playing' && state.roomCode) {
-        const currentProjIds = new Set<string>();
-        for (const p of state.projectiles) {
-          currentProjIds.add(p.id);
-          if (!seenMpProjectileIds.has(p.id) && inAudioZone(p.x, p.y)) {
-            if (p.kind === 'bullet') gameAudio.playRifle();
-            else gameAudio.playCannon();
-          }
-        }
-        seenMpProjectileIds.clear();
-        currentProjIds.forEach((id) => seenMpProjectileIds.add(id));
-
-        const currentMissiles = new Map<string, { x: number; y: number }>();
-        for (const m of state.missiles ?? []) {
-          currentMissiles.set(m.id, { x: m.targetX, y: m.targetY });
-          if (!seenMpMissiles.has(m.id) && inAudioZone(m.startX, m.startY)) {
-            gameAudio.playMissileLaunch();
-          }
-        }
-        for (const [prevMId, prevPos] of seenMpMissiles.entries()) {
-          if (!currentMissiles.has(prevMId) && inAudioZone(prevPos.x, prevPos.y)) {
-            gameAudio.playExplosion(true);
-          }
-        }
-        seenMpMissiles.clear();
-        currentMissiles.forEach((pos, id) => seenMpMissiles.set(id, pos));
-
-        const currentDeadIds = new Set<string>();
-        for (const u of state.units) {
-          if (u.isDead) {
-            currentDeadIds.add(u.id);
-            if (!seenMpDeadUnitIds.has(u.id) && inAudioZone(u.x, u.y)) {
-              gameAudio.playExplosion(u.kind === 'tank');
-            }
-          }
-        }
-        seenMpDeadUnitIds.clear();
-        currentDeadIds.forEach((id) => seenMpDeadUnitIds.add(id));
       }
 
       for (let i = 0; i < particles.length; i++) {
@@ -1542,7 +1385,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         const prevPhase = lastObservedPhase;
         lastObservedPhase = state.phase;
         if (prevPhase === 'title' && state.phase === 'playing' && !userManualZoom) {
-          const pLayout = getFactionLayout(state, state.controlledFaction || 'player');
+          const pLayout = getFactionLayout(state, 'player');
           cameraRef.current.zoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, viewW / 2150));
           cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
           cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
@@ -1575,16 +1418,14 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         now
       );
 
-      const frameElapsed = performance.now() - frameStart;
-      const yieldMs =
-        state.phase !== 'playing'
-          ? 110
-          : frameElapsed > 8
-            ? Math.min(60, Math.round(frameElapsed + 22))
-            : 34;
-      timeoutId = window.setTimeout(() => {
-        if (!disposed) rafId = requestAnimationFrame(loop);
-      }, yieldMs);
+      if (state.phase === 'playing' && !document.hidden) {
+        rafId = requestAnimationFrame(loop);
+      } else {
+        const idleYieldMs = document.hidden ? 250 : 120;
+        timeoutId = window.setTimeout(() => {
+          if (!disposed) rafId = requestAnimationFrame(loop);
+        }, idleYieldMs);
+      }
     };
 
     rafId = requestAnimationFrame(loop);
@@ -1741,35 +1582,56 @@ const MARCHING_EDGES: Record<number, Array<[number, number]>> = {
   14: [[3, 2]],
 };
 
-let cachedTerritorySig = '';
+let cachedTerritorySeed = -1;
+let cachedTerritoryBuildingKey = -1;
+let cachedTerritoryLastCalcMs = -1000;
 let cachedTerritoryContours = new Map<Faction, number[]>();
 let cachedTerritoryAreas = new Map<Faction, number>();
 
-function getTerritoryContours(state: RtsMatchState): Map<Faction, number[]> {
-  const hubs = state.buildings.filter(
-    (b) => b.hp > 0 && (b.kind === 'castle' || b.kind === 'barracks')
-  );
-  const flagBearers = state.units.filter(
-    (u) => !u.isDead && u.kind === 'flag_bearer'
-  );
-  const sig =
-    `${state.terrainSeed}:${state.worldWidth}x${state.worldHeight}|` +
-    hubs.map((b) => `${b.id}:${b.faction}:${b.kind}:${Math.round(b.x)}:${Math.round(b.y)}`).join('|') +
-    '|' +
-    flagBearers.map((u) => `${u.id}:${u.faction}:${Math.round(u.x / 16)}:${Math.round(u.y / 16)}`).join('|');
-  if (sig === cachedTerritorySig) {
+function getTerritoryContours(state: RtsMatchState, nowMs = typeof performance !== 'undefined' ? performance.now() : 0): Map<Faction, number[]> {
+  // Lightweight numeric topology hash — zero per-frame string joins
+  let bKey = state.buildings.length * 131 + state.worldWidth * 7 + state.worldHeight;
+  let bearerMotionHash = 0;
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp > 0 && (b.kind === 'castle' || b.kind === 'barracks' || b.kind === 'planted_flag')) {
+      bKey = (bKey * 31 + Math.round(b.x) + Math.round(b.y) * 3 + Math.round(b.territoryRadius ?? 0)) | 0;
+    }
+  }
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (!u.isDead && u.kind === 'flag_bearer') {
+      bearerMotionHash = (bearerMotionHash * 31 + Math.round(u.x / 24) + Math.round(u.y / 24) * 17) | 0;
+    }
+  }
+
+  const seedChanged = cachedTerritorySeed !== state.terrainSeed;
+  const structureChanged = cachedTerritoryBuildingKey !== bKey;
+  const intervalExpired = nowMs - cachedTerritoryLastCalcMs >= 240;
+
+  if (!seedChanged && !structureChanged && (!intervalExpired || bearerMotionHash === 0)) {
+    return cachedTerritoryContours;
+  }
+  if (!seedChanged && !structureChanged && !intervalExpired) {
     return cachedTerritoryContours;
   }
 
   const nextMap = new Map<Faction, number[]>();
   const nextAreas = new Map<Faction, number>();
-  const factions = Array.from(new Set(hubs.map((h) => h.faction)));
+  const factionSet = new Set<Faction>();
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp > 0 && (b.kind === 'castle' || b.kind === 'barracks' || b.kind === 'planted_flag')) {
+      factionSet.add(b.faction);
+    }
+  }
+  const factions = Array.from(factionSet);
   const cols = Math.ceil(state.worldWidth / TERRITORY_GRID_STEP);
   const rows = Math.ceil(state.worldHeight / TERRITORY_GRID_STEP);
   const stride = cols + 1;
+  const field = new Float32Array(stride * (rows + 1));
 
   for (const faction of factions) {
-    const field = new Float32Array(stride * (rows + 1));
     let insideCells = 0;
     for (let r = 0; r <= rows; r++) {
       const y = Math.min(state.worldHeight, r * TERRITORY_GRID_STEP);
@@ -1834,7 +1696,9 @@ function getTerritoryContours(state: RtsMatchState): Map<Faction, number[]> {
     }
   }
 
-  cachedTerritorySig = sig;
+  cachedTerritorySeed = state.terrainSeed;
+  cachedTerritoryBuildingKey = bKey;
+  cachedTerritoryLastCalcMs = nowMs;
   cachedTerritoryContours = nextMap;
   cachedTerritoryAreas = nextAreas;
   return nextMap;
@@ -1976,7 +1840,7 @@ function renderScene(
   lang: LanguageCode,
   now: number
 ): void {
-  const myFaction = state.controlledFaction || 'player';
+  const myFaction: Faction = 'player';
   const palette = BIOME_PALETTES[state.biome] ?? BIOME_PALETTES.meadow;
 
   ctx.fillStyle = '#E0D9C8';
@@ -2240,15 +2104,28 @@ function renderScene(
   renderFortificationLines(ctx, state, visLeft, visRight, visTop, visBottom);
 
   const dict = t(lang);
-  const ownBarracksIds = state.buildings
-    .filter((bld) => bld.faction === myFaction && bld.kind === 'barracks' && bld.hp > 0)
-    .map((bld) => bld.id);
-  const sortedBuildings = [...state.buildings].sort((a, b) => a.y - b.y);
-  for (const b of sortedBuildings) {
+  const ownBarracksIds: string[] = [];
+  const visibleBuildings: Building[] = [];
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
     if (b.hp <= 0) continue;
-    if (b.x < visLeft - 140 || b.x > visRight + 140 || b.y < visTop - 140 || b.y > visBottom + 140) {
-      continue;
+    if (b.kind === 'barracks' && b.faction === myFaction) {
+      ownBarracksIds.push(b.id);
     }
+    if (b.x >= visLeft - 140 && b.x <= visRight + 140 && b.y >= visTop - 140 && b.y <= visBottom + 140) {
+      visibleBuildings.push(b);
+    }
+  }
+  const barracksOrdersMap = new Map<string, TrainingOrder[]>();
+  for (let i = 0; i < state.trainingQueue.length; i++) {
+    const q = state.trainingQueue[i];
+    if (!q.barracksId) continue;
+    const arr = barracksOrdersMap.get(q.barracksId);
+    if (arr) arr.push(q);
+    else barracksOrdersMap.set(q.barracksId, [q]);
+  }
+  visibleBuildings.sort((a, b) => a.y - b.y);
+  for (const b of visibleBuildings) {
     const crestId = state.factionCrests?.[b.faction] ?? 'crest5';
     const labelOverride =
       state.factionNames?.[b.faction] ||
@@ -2264,8 +2141,7 @@ function renderScene(
       : undefined;
     const barracksIndex =
       b.kind === 'barracks' && b.faction === myFaction ? ownBarracksIds.indexOf(b.id) + 1 : undefined;
-    const barracksOrders =
-      b.kind === 'barracks' ? state.trainingQueue.filter((q) => q.barracksId === b.id) : undefined;
+    const barracksOrders = b.kind === 'barracks' ? barracksOrdersMap.get(b.id) : undefined;
     const activeOrder = barracksOrders?.[0];
     const unitLabelForBadge = activeOrder
       ? (() => {
@@ -2498,16 +2374,24 @@ function renderScene(
     }
   }
 
-  const sortedUnits = [...state.units].sort((a, b) => a.y - b.y);
-  for (const u of sortedUnits) {
-    if (u.x < visLeft - 60 || u.x > visRight + 60 || u.y < visTop - 60 || u.y > visBottom + 60) {
-      continue;
+  const selectedUnitSet = state.selectedUnitIds.length > 0 ? new Set(state.selectedUnitIds) : null;
+  const visibleUnits: Unit[] = [];
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (u.x >= visLeft - 60 && u.x <= visRight + 60 && u.y >= visTop - 60 && u.y <= visBottom + 60) {
+      visibleUnits.push(u);
     }
+  }
+  visibleUnits.sort((a, b) => a.y - b.y);
+  for (const u of visibleUnits) {
     const unitCrestId = state.factionCrests?.[u.faction] ?? 'crest5';
-    renderUnit(ctx, u, atlas, state.selectedUnitIds.includes(u.id), crests[unitCrestId], now);
+    renderUnit(ctx, u, atlas, Boolean(selectedUnitSet?.has(u.id)), crests[unitCrestId], now);
   }
 
   for (const p of state.projectiles) {
+    if (p.x < visLeft - 40 || p.x > visRight + 40 || p.y < visTop - 40 || p.y > visBottom + 40) {
+      continue;
+    }
     ctx.save();
     const color = getFactionColor(p.faction);
     if (p.kind === 'shell') {
@@ -2515,15 +2399,19 @@ function renderScene(
       ctx.translate(p.x, p.y);
       ctx.rotate(shellAngle);
 
-      // Fiery propellant streak behind shell
-      const trailGrad = ctx.createLinearGradient(-26, 0, -4, 0);
-      trailGrad.addColorStop(0, 'rgba(234, 88, 12, 0)');
-      trailGrad.addColorStop(1, 'rgba(251, 146, 60, 0.88)');
-      ctx.fillStyle = trailGrad;
+      // Fiery propellant streak behind shell (flat vector layers avoid per-projectile gradient allocation)
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.72)';
       ctx.beginPath();
       ctx.moveTo(-26, 0);
       ctx.lineTo(-5, -3.5);
       ctx.lineTo(-5, 3.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.88)';
+      ctx.beginPath();
+      ctx.moveTo(-16, 0);
+      ctx.lineTo(-5, -1.8);
+      ctx.lineTo(-5, 1.8);
       ctx.closePath();
       ctx.fill();
 
@@ -2546,14 +2434,18 @@ function renderScene(
       ctx.translate(p.x, p.y);
       ctx.rotate(bombAngle);
 
-      const flameGrad = ctx.createLinearGradient(-22, 0, -4, 0);
-      flameGrad.addColorStop(0, 'rgba(249, 115, 22, 0)');
-      flameGrad.addColorStop(1, 'rgba(251, 146, 60, 0.92)');
-      ctx.fillStyle = flameGrad;
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.78)';
       ctx.beginPath();
       ctx.moveTo(-22, 0);
       ctx.lineTo(-5, -4);
       ctx.lineTo(-5, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.88)';
+      ctx.beginPath();
+      ctx.moveTo(-14, 0);
+      ctx.lineTo(-5, -2);
+      ctx.lineTo(-5, 2);
       ctx.closePath();
       ctx.fill();
 
@@ -2674,6 +2566,16 @@ function renderScene(
   }
 }
 
+let minimapBgCache: {
+  canvas: HTMLCanvasElement;
+  seed: number;
+  biome: string;
+  w: number;
+  h: number;
+  roadsCount: number;
+  activeNodesCount: number;
+} | null = null;
+
 function renderMinimap(
   ctx: CanvasRenderingContext2D,
   viewW: number,
@@ -2686,46 +2588,77 @@ function renderMinimap(
   const sx = mm.w / state.worldWidth;
   const sy = mm.h / state.worldHeight;
 
+  let activeNodesCount = 0;
+  for (let i = 0; i < state.resourceNodes.length; i++) {
+    if (state.resourceNodes[i].remaining > 0) activeNodesCount += 1;
+  }
+  const roadsCount = state.roads ? state.roads.length : 0;
+
+  if (
+    !minimapBgCache ||
+    minimapBgCache.seed !== state.terrainSeed ||
+    minimapBgCache.biome !== state.biome ||
+    minimapBgCache.w !== mm.w ||
+    minimapBgCache.h !== mm.h ||
+    minimapBgCache.roadsCount !== roadsCount ||
+    minimapBgCache.activeNodesCount !== activeNodesCount
+  ) {
+    const off = minimapBgCache?.canvas ?? document.createElement('canvas');
+    off.width = Math.max(1, mm.w);
+    off.height = Math.max(1, mm.h);
+    const octx = off.getContext('2d');
+    if (octx) {
+      octx.fillStyle = palette.groundColor;
+      octx.fillRect(0, 0, mm.w, mm.h);
+
+      if (state.roads && state.roads.length > 0) {
+        octx.strokeStyle = 'rgba(139, 122, 98, 0.55)';
+        octx.lineWidth = 1.6;
+        for (const rd of state.roads) {
+          if (rd.points.length < 2) continue;
+          octx.beginPath();
+          octx.moveTo(rd.points[0].x * sx, rd.points[0].y * sy);
+          for (let i = 1; i < rd.points.length; i++) {
+            octx.lineTo(rd.points[i].x * sx, rd.points[i].y * sy);
+          }
+          octx.stroke();
+        }
+      }
+
+      octx.fillStyle = 'rgba(21, 128, 61, 0.45)';
+      for (const t of state.trees) {
+        octx.fillRect(t.x * sx - 0.8, t.y * sy - 0.8, 1.6, 1.6);
+      }
+
+      for (const n of state.resourceNodes) {
+        if (n.remaining <= 0) continue;
+        octx.fillStyle =
+          n.kind === 'water'
+            ? '#2563EB'
+            : n.kind === 'wheat'
+              ? '#D97706'
+              : n.kind === 'wood'
+                ? '#15803D'
+                : '#57534E';
+        octx.fillRect(n.x * sx - 1.5, n.y * sy - 1.5, 3, 3);
+      }
+    }
+    minimapBgCache = {
+      canvas: off,
+      seed: state.terrainSeed,
+      biome: state.biome,
+      w: mm.w,
+      h: mm.h,
+      roadsCount,
+      activeNodesCount,
+    };
+  }
+
   ctx.save();
-  ctx.fillStyle = palette.groundColor;
-  ctx.fillRect(mm.x, mm.y, mm.w, mm.h);
+  ctx.drawImage(minimapBgCache.canvas, mm.x, mm.y);
   ctx.strokeStyle = '#24221C';
   ctx.lineWidth = 2;
   ctx.strokeRect(mm.x, mm.y, mm.w, mm.h);
-
-  // Roads on minimap
-  if (state.roads && state.roads.length > 0) {
-    ctx.strokeStyle = 'rgba(139, 122, 98, 0.55)';
-    ctx.lineWidth = 1.6;
-    for (const rd of state.roads) {
-      if (rd.points.length < 2) continue;
-      ctx.beginPath();
-      ctx.moveTo(mm.x + rd.points[0].x * sx, mm.y + rd.points[0].y * sy);
-      for (let i = 1; i < rd.points.length; i++) {
-        ctx.lineTo(mm.x + rd.points[i].x * sx, mm.y + rd.points[i].y * sy);
-      }
-      ctx.stroke();
-    }
-  }
-
-  // Trees on minimap
-  ctx.fillStyle = 'rgba(21, 128, 61, 0.45)';
-  for (const t of state.trees) {
-    ctx.fillRect(mm.x + t.x * sx - 0.8, mm.y + t.y * sy - 0.8, 1.6, 1.6);
-  }
-
-  for (const n of state.resourceNodes) {
-    if (n.remaining <= 0) continue;
-    ctx.fillStyle =
-      n.kind === 'water'
-        ? '#2563EB'
-        : n.kind === 'wheat'
-          ? '#D97706'
-          : n.kind === 'wood'
-            ? '#15803D'
-            : '#57534E';
-    ctx.fillRect(mm.x + n.x * sx - 1.5, mm.y + n.y * sy - 1.5, 3, 3);
-  }
 
   for (const b of state.buildings) {
     if (b.hp <= 0) continue;
@@ -2773,13 +2706,14 @@ function renderBuilding(
   ctx.translate(b.x, b.y);
 
   const isFortLine = b.kind === 'wall' || b.kind === 'trench';
+  const isFlagStructure = b.kind === 'planted_flag';
 
   if (b.kind === 'farm' || b.kind === 'quarry') {
     ctx.fillStyle = 'rgba(36, 34, 28, 0.14)';
     ctx.beginPath();
     ctx.ellipse(0, b.height * 0.34, b.width * 0.46, b.height * 0.2, 0, 0, Math.PI * 2);
     ctx.fill();
-  } else if (!isFortLine) {
+  } else if (!isFortLine && !isFlagStructure) {
     ctx.strokeStyle = '#24221C';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -2791,9 +2725,9 @@ function renderBuilding(
   if (isSelected) {
     ctx.strokeStyle = factionColor;
     ctx.lineWidth = 2.2;
-    if (isFortLine) {
+    if (isFortLine || isFlagStructure) {
       ctx.beginPath();
-      ctx.arc(0, 0, 20, 0, Math.PI * 2);
+      ctx.arc(0, 0, isFlagStructure ? 26 : 20, 0, Math.PI * 2);
       ctx.stroke();
     } else {
       ctx.strokeRect(-b.width * 0.56, -b.height * 0.56, b.width * 1.12, b.height * 1.12);
@@ -2971,6 +2905,73 @@ function renderBuilding(
       ctx.lineWidth = 2;
       ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
       ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+    }
+  } else if (b.kind === 'planted_flag') {
+    // Anchored territory ground halo
+    ctx.save();
+    ctx.strokeStyle = factionColor;
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 2, 22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Stone plinth / ground anchor
+    ctx.fillStyle = 'rgba(36, 34, 28, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(2, 9, 17, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#78716C';
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 2;
+    ctx.fillRect(-13, -1, 26, 10);
+    ctx.strokeRect(-13, -1, 26, 10);
+
+    ctx.fillStyle = factionColor;
+    ctx.fillRect(-10, 1, 20, 4);
+
+    // Tall iron flagpole + golden finial
+    const wave = Math.sin(now * 0.006 + b.x * 0.04) * 2.2;
+    const poleTopY = -44;
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 4);
+    ctx.lineTo(0, poleTopY);
+    ctx.stroke();
+
+    ctx.fillStyle = '#F59E0B';
+    ctx.strokeStyle = '#24221C';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, poleTopY - 2, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Waving planted banner with faction crest
+    const fx = 2;
+    const fy = poleTopY + 1 + wave * 0.3;
+    const fw = 32;
+    const fh = 21;
+    if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.drawImage(crestImg, fx + 1, fy + 1, fw - 2, fh - 2);
+      ctx.strokeStyle = factionColor;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(fx, fy, fw, fh);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = factionColor;
+      ctx.strokeStyle = '#24221C';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.strokeRect(fx, fy, fw, fh);
     }
   } else if (b.kind === 'wall' || b.kind === 'trench') {
     // Rendered continuously as road-like fortification ribbons by renderFortificationLines()
@@ -3609,11 +3610,11 @@ function renderUnit(
 
     if (u.kind === 'flag_bearer' && !u.isDead) {
       // Dynamic territory influence halo around Flag-Bearer
-      const pulseR = u.radius + 10 + Math.sin(now * 0.005 + u.x * 0.02) * 2;
+      const pulseR = u.radius + (isSelected ? 14 : 10) + Math.sin(now * 0.005 + u.x * 0.02) * 2;
       ctx.save();
-      ctx.strokeStyle = factionColor;
-      ctx.globalAlpha = 0.36;
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = isSelected ? '#F59E0B' : factionColor;
+      ctx.globalAlpha = isSelected ? 0.72 : 0.36;
+      ctx.lineWidth = isSelected ? 2.4 : 1.8;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.arc(0, 0, pulseR, 0, Math.PI * 2);

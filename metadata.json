@@ -1,6 +1,6 @@
 {
   "name": "Realm Tactics 2D RTS",
-  "description": "Pure 2D real-time strategy game with Connect Wallet registration, dynamic coin market, and resource-driven base building and frontline arc warfare.",
+  "description": "Pure 2D real-time strategy game with diplomacy, open resource market, auto-trade contracts, and resource-driven base building and frontline arc warfare.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
