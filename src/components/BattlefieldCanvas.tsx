@@ -457,7 +457,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
           cameraRef.current.y = world.worldHeight * 0.5;
         } else {
           const pLayout = getFactionLayout(world, 'player');
-          const basePlayingZoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, fitZoom * 2.1));
+          const basePlayingZoom = viewW < 640 ? 0.66 : Math.max(0.82, Math.min(0.95, fitZoom * 2.75));
           cameraRef.current.zoom = basePlayingZoom;
           cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
           cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
@@ -1386,7 +1386,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         lastObservedPhase = state.phase;
         if (prevPhase === 'title' && state.phase === 'playing' && !userManualZoom) {
           const pLayout = getFactionLayout(state, 'player');
-          cameraRef.current.zoom = viewW < 640 ? 0.48 : Math.max(0.58, Math.min(0.76, viewW / 2150));
+          cameraRef.current.zoom = viewW < 640 ? 0.66 : Math.max(0.82, Math.min(0.95, viewW / 1600));
           cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
           cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
         }
@@ -1750,7 +1750,8 @@ function renderOrganicTerritories(
 
 function renderTree(ctx: CanvasRenderingContext2D, tree: TreeProp, now: number, zoom: number): void {
   const simplified = zoom < 0.34;
-  const sway = simplified ? 0 : Math.sin(now * 0.0018 + tree.swayOffset) * 2.2;
+  const r = tree.radius * 1.25;
+  const sway = simplified ? 0 : Math.sin(now * 0.0018 + tree.swayOffset) * 2.4;
   ctx.save();
   ctx.translate(tree.x, tree.y);
 
@@ -1758,26 +1759,26 @@ function renderTree(ctx: CanvasRenderingContext2D, tree: TreeProp, now: number, 
     // Soft ground shadow
     ctx.fillStyle = 'rgba(36, 34, 28, 0.16)';
     ctx.beginPath();
-    ctx.ellipse(3, tree.radius * 0.55, tree.radius * 0.88, tree.radius * 0.38, 0, 0, Math.PI * 2);
+    ctx.ellipse(3, r * 0.55, r * 0.88, r * 0.38, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
   // Trunk
   ctx.fillStyle = '#5C3A21';
-  ctx.fillRect(-3.5, 0, 7, tree.radius * 0.65);
+  ctx.fillRect(-4, 0, 8, r * 0.65);
 
   if (tree.variant === 'pine') {
     ctx.fillStyle = tree.tint;
     ctx.strokeStyle = '#1E291B';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.5;
     const layers = simplified ? 1 : 2;
     for (let layer = 0; layer < layers; layer++) {
-      const yOff = -layer * (tree.radius * 0.58);
-      const halfW = tree.radius * (0.95 - layer * 0.22);
+      const yOff = -layer * (r * 0.58);
+      const halfW = r * (0.95 - layer * 0.22);
       ctx.beginPath();
-      ctx.moveTo(sway * (layer + 1) * 0.4, yOff - tree.radius * 1.15);
-      ctx.lineTo(-halfW, yOff + 4);
-      ctx.lineTo(halfW, yOff + 4);
+      ctx.moveTo(sway * (layer + 1) * 0.4, yOff - r * 1.15);
+      ctx.lineTo(-halfW, yOff + 5);
+      ctx.lineTo(halfW, yOff + 5);
       ctx.closePath();
       ctx.fill();
       if (!simplified) ctx.stroke();
@@ -1785,24 +1786,24 @@ function renderTree(ctx: CanvasRenderingContext2D, tree: TreeProp, now: number, 
   } else if (tree.variant === 'cypress') {
     ctx.fillStyle = tree.tint;
     ctx.strokeStyle = '#1E291B';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.ellipse(sway * 0.5, -tree.radius * 0.62, tree.radius * 0.52, tree.radius * 1.25, sway * 0.02, 0, Math.PI * 2);
+    ctx.ellipse(sway * 0.5, -r * 0.62, r * 0.52, r * 1.25, sway * 0.02, 0, Math.PI * 2);
     ctx.fill();
     if (!simplified) ctx.stroke();
   } else {
     // Oak layered canopy
     ctx.fillStyle = tree.tint;
     ctx.strokeStyle = '#1E291B';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(sway * 0.5, -tree.radius * 0.42, tree.radius * 0.85, 0, Math.PI * 2);
+    ctx.arc(sway * 0.5, -r * 0.42, r * 0.85, 0, Math.PI * 2);
     ctx.fill();
     if (!simplified) {
       ctx.stroke();
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
       ctx.beginPath();
-      ctx.arc(sway * 0.5 - tree.radius * 0.22, -tree.radius * 0.6, tree.radius * 0.42, 0, Math.PI * 2);
+      ctx.arc(sway * 0.5 - r * 0.22, -r * 0.6, r * 0.42, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -1952,74 +1953,75 @@ function renderScene(
       ctx.setLineDash([]);
     }
 
+    const drawR = node.radius * 1.15;
     if (node.kind === 'water') {
       ctx.fillStyle = 'rgba(37, 99, 235, 0.22)';
       ctx.beginPath();
-      ctx.arc(0, 0, node.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, drawR, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#1D4ED8';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.fillStyle = '#1E3A8A';
-      ctx.font = 'bold 12px Vazirmatn, sans-serif';
+      ctx.font = 'bold 13px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(getResourceLabel(lang, 'water'), 0, 4);
+      ctx.fillText(getResourceLabel(lang, 'water'), 0, 5);
     } else if (node.kind === 'wheat') {
       ctx.fillStyle = 'rgba(217, 119, 6, 0.2)';
       ctx.beginPath();
-      ctx.arc(0, 0, node.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, drawR, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#B45309';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.strokeStyle = '#92400E';
-      for (let i = -12; i <= 12; i += 8) {
+      for (let i = -14; i <= 14; i += 9) {
         ctx.beginPath();
-        ctx.moveTo(i, 12);
-        ctx.lineTo(i - 2, -12);
+        ctx.moveTo(i, 13);
+        ctx.lineTo(i - 2, -13);
         ctx.stroke();
       }
       ctx.fillStyle = '#78350F';
-      ctx.font = 'bold 12px Vazirmatn, sans-serif';
+      ctx.font = 'bold 13px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(getResourceLabel(lang, 'wheat'), 0, 25);
+      ctx.fillText(getResourceLabel(lang, 'wheat'), 0, 28);
     } else if (node.kind === 'wood') {
       ctx.fillStyle = 'rgba(21, 128, 61, 0.18)';
       ctx.beginPath();
-      ctx.arc(0, 0, node.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, drawR, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#15803D';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.fillStyle = '#166534';
-      for (const ox of [-10, 10, 0]) {
-        const oy = ox === 0 ? -6 : 6;
+      for (const ox of [-11, 11, 0]) {
+        const oy = ox === 0 ? -7 : 7;
         ctx.beginPath();
-        ctx.moveTo(ox, oy - 14);
-        ctx.lineTo(ox - 9, oy + 4);
-        ctx.lineTo(ox + 9, oy + 4);
+        ctx.moveTo(ox, oy - 16);
+        ctx.lineTo(ox - 10, oy + 5);
+        ctx.lineTo(ox + 10, oy + 5);
         ctx.closePath();
         ctx.fill();
       }
       ctx.fillStyle = '#14532D';
-      ctx.font = 'bold 12px Vazirmatn, sans-serif';
+      ctx.font = 'bold 13px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(getResourceLabel(lang, 'wood'), 0, 26);
+      ctx.fillText(getResourceLabel(lang, 'wood'), 0, 29);
     } else {
       ctx.fillStyle = 'rgba(87, 83, 78, 0.22)';
       ctx.beginPath();
-      ctx.arc(0, 0, node.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, drawR, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#44403C';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.fillStyle = '#57534E';
-      ctx.fillRect(-16, -8, 14, 12);
-      ctx.fillRect(2, -12, 15, 16);
+      ctx.fillRect(-18, -9, 16, 14);
+      ctx.fillRect(2, -14, 17, 18);
       ctx.fillStyle = '#292524';
-      ctx.font = 'bold 12px Vazirmatn, sans-serif';
+      ctx.font = 'bold 13px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(getResourceLabel(lang, 'stone'), 0, 25);
+      ctx.fillText(getResourceLabel(lang, 'stone'), 0, 28);
     }
     ctx.restore();
   }
@@ -2264,20 +2266,21 @@ function renderScene(
       ctx.globalAlpha = 1;
     }
 
+    const padR = pm.radius * 1.22;
     // Ground shadow + octagonal concrete launch pad
     ctx.fillStyle = 'rgba(36, 34, 28, 0.24)';
     ctx.beginPath();
-    ctx.ellipse(2, 6, pm.radius + 3, pm.radius * 0.72, 0, 0, Math.PI * 2);
+    ctx.ellipse(2, 7, padR + 4, padR * 0.72, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#57534E';
     ctx.strokeStyle = pmColor;
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
     for (let k = 0; k < 8; k++) {
       const ang = (k / 8) * Math.PI * 2 + Math.PI / 8;
-      const px = Math.cos(ang) * pm.radius;
-      const py = Math.sin(ang) * pm.radius * 0.82;
+      const px = Math.cos(ang) * padR;
+      const py = Math.sin(ang) * padR * 0.82;
       if (k === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
@@ -2288,18 +2291,18 @@ function renderScene(
     // Blast pit dark ring
     ctx.fillStyle = '#1C1917';
     ctx.beginPath();
-    ctx.ellipse(0, 1, pm.radius * 0.56, pm.radius * 0.44, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 1, padR * 0.56, padR * 0.44, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Upright missile sprite mounted on pad
     const mSprite = atlas[pm.kind];
-    const mDrawH = pm.kind === 'missile_3' ? 46 : pm.kind === 'missile_2' ? 40 : 34;
+    const mDrawH = pm.kind === 'missile_3' ? 62 : pm.kind === 'missile_2' ? 54 : 46;
     if (mSprite) {
       const mDrawW = mDrawH * (mSprite.width / Math.max(1, mSprite.height));
       ctx.drawImage(mSprite.canvas, -mDrawW * 0.5, -mDrawH * 0.72, mDrawW, mDrawH);
     } else {
       ctx.fillStyle = pmColor;
-      ctx.fillRect(-5, -20, 10, 22);
+      ctx.fillRect(-6, -24, 12, 26);
     }
     ctx.restore();
   }
@@ -2417,7 +2420,7 @@ function renderScene(
 
       const shellSprite = atlas.tank_shell;
       if (shellSprite) {
-        const shellLen = 28;
+        const shellLen = 36;
         const shellThick = shellLen * (shellSprite.height / Math.max(1, shellSprite.width));
         ctx.drawImage(shellSprite.canvas, -shellLen * 0.5, -shellThick * 0.5, shellLen, shellThick);
       } else {
@@ -2707,30 +2710,32 @@ function renderBuilding(
 
   const isFortLine = b.kind === 'wall' || b.kind === 'trench';
   const isFlagStructure = b.kind === 'planted_flag';
+  const visW = isFortLine || isFlagStructure ? b.width : Math.round(b.width * 1.28);
+  const visH = isFortLine || isFlagStructure ? b.height : Math.round(b.height * 1.28);
 
   if (b.kind === 'farm' || b.kind === 'quarry') {
     ctx.fillStyle = 'rgba(36, 34, 28, 0.14)';
     ctx.beginPath();
-    ctx.ellipse(0, b.height * 0.34, b.width * 0.46, b.height * 0.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, visH * 0.34, visW * 0.46, visH * 0.2, 0, 0, Math.PI * 2);
     ctx.fill();
   } else if (!isFortLine && !isFlagStructure) {
     ctx.strokeStyle = '#24221C';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.moveTo(-b.width * 0.68, b.height * 0.5);
-    ctx.lineTo(b.width * 0.68, b.height * 0.5);
+    ctx.moveTo(-visW * 0.66, visH * 0.48);
+    ctx.lineTo(visW * 0.66, visH * 0.48);
     ctx.stroke();
   }
 
   if (isSelected) {
     ctx.strokeStyle = factionColor;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.4;
     if (isFortLine || isFlagStructure) {
       ctx.beginPath();
-      ctx.arc(0, 0, isFlagStructure ? 26 : 20, 0, Math.PI * 2);
+      ctx.arc(0, 0, isFlagStructure ? 32 : 22, 0, Math.PI * 2);
       ctx.stroke();
     } else {
-      ctx.strokeRect(-b.width * 0.56, -b.height * 0.56, b.width * 1.12, b.height * 1.12);
+      ctx.strokeRect(-visW * 0.54, -visH * 0.54, visW * 1.08, visH * 1.08);
     }
   }
 
@@ -2742,18 +2747,18 @@ function renderBuilding(
         ? 'castle'
         : 'castle_stronghold';
     const drawn =
-      drawCroppedSpriteContain(ctx, atlas, castleKey, 0, 0, b.width, b.height) ||
-      drawCroppedSpriteContain(ctx, atlas, 'castle', 0, 0, b.width, b.height);
+      drawCroppedSpriteContain(ctx, atlas, castleKey, 0, 0, visW, visH) ||
+      drawCroppedSpriteContain(ctx, atlas, 'castle', 0, 0, visW, visH);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
-      ctx.fillRect(-b.width * 0.4, -b.height * 0.4, b.width * 0.8, b.height * 0.85);
+      ctx.fillRect(-visW * 0.4, -visH * 0.4, visW * 0.8, visH * 0.85);
     }
-    const wave = Math.sin(now * 0.005 + b.x) * 2.0;
+    const wave = Math.sin(now * 0.005 + b.x) * 2.2;
     const poleX = 0;
-    const poleTopY = -b.height * 0.82;
-    const poleBaseY = -b.height * 0.44;
+    const poleTopY = -visH * 0.82;
+    const poleBaseY = -visH * 0.44;
     ctx.strokeStyle = '#24221C';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.moveTo(poleX, poleBaseY);
     ctx.lineTo(poleX, poleTopY);
@@ -2761,64 +2766,64 @@ function renderBuilding(
 
     const fx = poleX + 1;
     const fy = poleTopY + 2 + wave * 0.3;
-    const fw = 34;
-    const fh = 22;
+    const fw = 42;
+    const fh = 27;
     if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
       ctx.save();
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(fx, fy, fw, fh);
       ctx.drawImage(crestImg, fx + 1, fy + 1, fw - 2, fh - 2);
       ctx.strokeStyle = factionColor;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 2;
       ctx.strokeRect(fx, fy, fw, fh);
       ctx.restore();
     } else {
-      drawCroppedSprite(ctx, atlas, 'flag', 18, -b.height * 0.64 + wave * 0.25, 48, 48);
+      drawCroppedSprite(ctx, atlas, 'flag', 20, -visH * 0.64 + wave * 0.25, 56, 56);
     }
 
     const label = labelOverride || FACTION_META[b.faction].labelFa;
     ctx.fillStyle = factionColor;
-    ctx.fillRect(-44, b.height * 0.54, 88, 17);
+    ctx.fillRect(-48, visH * 0.53, 96, 19);
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 10px Vazirmatn, sans-serif';
+    ctx.font = 'bold 11px Vazirmatn, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(label.slice(0, 14), 0, b.height * 0.54 + 12);
+    ctx.fillText(label.slice(0, 14), 0, visH * 0.53 + 13);
 
     if (pactBadge) {
       ctx.fillStyle = '#FEF3C7';
       ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 1.3;
-      ctx.fillRect(-46, -b.height * 0.5 - 32, 92, 16);
-      ctx.strokeRect(-46, -b.height * 0.5 - 32, 92, 16);
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(-48, -visH * 0.5 - 34, 96, 18);
+      ctx.strokeRect(-48, -visH * 0.5 - 34, 96, 18);
       ctx.fillStyle = '#92400E';
-      ctx.font = 'bold 10px Vazirmatn, sans-serif';
-      ctx.fillText(pactBadge.slice(0, 16), 0, -b.height * 0.5 - 20);
+      ctx.font = 'bold 10.5px Vazirmatn, sans-serif';
+      ctx.fillText(pactBadge.slice(0, 16), 0, -visH * 0.5 - 21);
     }
   } else if (b.kind === 'house') {
-    const drawn = drawCroppedSpriteContain(ctx, atlas, 'house', 0, 0, b.width, b.height);
+    const drawn = drawCroppedSpriteContain(ctx, atlas, 'house', 0, 0, visW, visH);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
-      ctx.fillRect(-b.width * 0.45, -b.height * 0.45, b.width * 0.9, b.height * 0.9);
+      ctx.fillRect(-visW * 0.45, -visH * 0.45, visW * 0.9, visH * 0.9);
     }
   } else if (b.kind === 'apartment') {
     const aptKey: SpriteKey = hashUnitSeed(b.id) < 0.6 ? 'apartment_mid' : 'apartment_tall';
     const altKey: SpriteKey = aptKey === 'apartment_mid' ? 'apartment_tall' : 'apartment_mid';
-    const drawn = drawCroppedSpriteContain(ctx, atlas, aptKey, 0, 0, b.width, b.height);
+    const drawn = drawCroppedSpriteContain(ctx, atlas, aptKey, 0, 0, visW, visH);
     if (!drawn) {
-      drawCroppedSpriteContain(ctx, atlas, altKey, 0, 0, b.width, b.height);
+      drawCroppedSpriteContain(ctx, atlas, altKey, 0, 0, visW, visH);
     }
   } else if (b.kind === 'barracks') {
-    const drawn = drawCroppedSprite(ctx, atlas, 'barracks', 0, 0, b.width, b.height);
+    const drawn = drawCroppedSprite(ctx, atlas, 'barracks', 0, 0, visW, visH);
     if (!drawn) {
-      drawCroppedSprite(ctx, atlas, 'apartment_mid', -12, -2, b.width * 0.55, b.height * 0.88);
+      drawCroppedSprite(ctx, atlas, 'apartment_mid', -14, -2, visW * 0.55, visH * 0.88);
     }
     // Fly the chosen faction crest cleanly on the Modern Military Base spire flagpole
-    const wave = Math.sin(now * 0.005 + b.x) * 1.8;
-    const poleX = b.width * 0.01;
-    const poleTopY = -b.height * 0.52;
-    const poleBaseY = -b.height * 0.31;
+    const wave = Math.sin(now * 0.005 + b.x) * 2.0;
+    const poleX = visW * 0.01;
+    const poleTopY = -visH * 0.54;
+    const poleBaseY = -visH * 0.31;
     ctx.strokeStyle = '#24221C';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(poleX, poleBaseY);
     ctx.lineTo(poleX, poleTopY);
@@ -2826,15 +2831,15 @@ function renderBuilding(
 
     const flagX = poleX + 1;
     const flagY = poleTopY + 1 + wave * 0.25;
-    const flagW = 26;
-    const flagH = 17;
+    const flagW = 32;
+    const flagH = 21;
     if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
       ctx.save();
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(flagX, flagY, flagW, flagH);
       ctx.drawImage(crestImg, flagX + 1, flagY + 1, flagW - 2, flagH - 2);
       ctx.strokeStyle = factionColor;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.strokeRect(flagX, flagY, flagW, flagH);
       ctx.restore();
     } else {
@@ -2845,11 +2850,11 @@ function renderBuilding(
     if (barracksIndex) {
       ctx.save();
       ctx.fillStyle = isSelected ? '#1D4ED8' : '#24221C';
-      ctx.fillRect(b.width * 0.5 - 24, -b.height * 0.5 + 2, 22, 15);
+      ctx.fillRect(visW * 0.5 - 26, -visH * 0.5 + 2, 24, 16);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.font = 'bold 10.5px JetBrains Mono, monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(`#${barracksIndex}`, b.width * 0.5 - 13, -b.height * 0.5 + 13);
+      ctx.fillText(`#${barracksIndex}`, visW * 0.5 - 14, -visH * 0.5 + 14);
       ctx.restore();
     }
 
@@ -2857,13 +2862,13 @@ function renderBuilding(
       ctx.save();
       ctx.fillStyle = '#F9F7F2';
       ctx.strokeStyle = factionColor;
-      ctx.lineWidth = 1.2;
-      ctx.fillRect(-44, b.height * 0.52, 88, 15);
-      ctx.strokeRect(-44, b.height * 0.52, 88, 15);
+      ctx.lineWidth = 1.3;
+      ctx.fillRect(-46, visH * 0.52, 92, 16);
+      ctx.strokeRect(-46, visH * 0.52, 92, 16);
       ctx.fillStyle = '#24221C';
-      ctx.font = 'bold 9.5px Vazirmatn, sans-serif';
+      ctx.font = 'bold 10px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(b.name.slice(0, 15), 0, b.height * 0.52 + 11);
+      ctx.fillText(b.name.slice(0, 15), 0, visH * 0.52 + 12);
       ctx.restore();
     }
 
@@ -2873,48 +2878,48 @@ function renderBuilding(
       ctx.save();
       ctx.fillStyle = '#F9F7F2';
       ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 1.4;
-      ctx.fillRect(-46, -b.height * 0.5 - 32, 92, 18);
-      ctx.strokeRect(-46, -b.height * 0.5 - 32, 92, 18);
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(-50, -visH * 0.5 - 34, 100, 19);
+      ctx.strokeRect(-50, -visH * 0.5 - 34, 100, 19);
       ctx.fillStyle = '#DCFCE7';
-      ctx.fillRect(-45, -b.height * 0.5 - 31, Math.round(90 * pct), 16);
+      ctx.fillRect(-49, -visH * 0.5 - 33, Math.round(98 * pct), 17);
       ctx.fillStyle = '#24221C';
-      ctx.font = 'bold 10px Vazirmatn, sans-serif';
+      ctx.font = 'bold 10.5px Vazirmatn, sans-serif';
       ctx.textAlign = 'center';
       const txt =
         barracksOrders.length > 1
           ? `${activeUnitLabel} ×${barracksOrders.length}`
           : activeUnitLabel;
-      ctx.fillText(txt.slice(0, 15), 0, -b.height * 0.5 - 19);
+      ctx.fillText(txt.slice(0, 15), 0, -visH * 0.5 - 20);
       ctx.restore();
     }
   } else if (b.kind === 'farm') {
-    const drawn = drawCroppedSprite(ctx, atlas, 'farm', 0, 0, b.width, b.height);
+    const drawn = drawCroppedSprite(ctx, atlas, 'farm', 0, 0, visW, visH);
     if (!drawn) {
       ctx.fillStyle = '#FEF3C7';
       ctx.strokeStyle = '#92400E';
       ctx.lineWidth = 2;
-      ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
-      ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+      ctx.fillRect(-visW * 0.45, -visH * 0.4, visW * 0.9, visH * 0.8);
+      ctx.strokeRect(-visW * 0.45, -visH * 0.4, visW * 0.9, visH * 0.8);
     }
   } else if (b.kind === 'quarry') {
-    const drawn = drawCroppedSprite(ctx, atlas, 'quarry', 0, 0, b.width, b.height);
+    const drawn = drawCroppedSprite(ctx, atlas, 'quarry', 0, 0, visW, visH);
     if (!drawn) {
       ctx.fillStyle = '#E7E5E4';
       ctx.strokeStyle = '#44403C';
       ctx.lineWidth = 2;
-      ctx.fillRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
-      ctx.strokeRect(-b.width * 0.45, -b.height * 0.4, b.width * 0.9, b.height * 0.8);
+      ctx.fillRect(-visW * 0.45, -visH * 0.4, visW * 0.9, visH * 0.8);
+      ctx.strokeRect(-visW * 0.45, -visH * 0.4, visW * 0.9, visH * 0.8);
     }
   } else if (b.kind === 'planted_flag') {
     // Anchored territory ground halo
     ctx.save();
     ctx.strokeStyle = factionColor;
-    ctx.globalAlpha = 0.42;
-    ctx.lineWidth = 1.8;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 2;
     ctx.setLineDash([6, 4]);
     ctx.beginPath();
-    ctx.arc(0, 2, 22, 0, Math.PI * 2);
+    ctx.arc(0, 2, 27, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
@@ -2922,54 +2927,54 @@ function renderBuilding(
     // Stone plinth / ground anchor
     ctx.fillStyle = 'rgba(36, 34, 28, 0.25)';
     ctx.beginPath();
-    ctx.ellipse(2, 9, 17, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(2, 10, 20, 8, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#78716C';
     ctx.strokeStyle = '#24221C';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-13, -1, 26, 10);
-    ctx.strokeRect(-13, -1, 26, 10);
+    ctx.lineWidth = 2.2;
+    ctx.fillRect(-16, -2, 32, 12);
+    ctx.strokeRect(-16, -2, 32, 12);
 
     ctx.fillStyle = factionColor;
-    ctx.fillRect(-10, 1, 20, 4);
+    ctx.fillRect(-12, 1, 24, 5);
 
     // Tall iron flagpole + golden finial
-    const wave = Math.sin(now * 0.006 + b.x * 0.04) * 2.2;
-    const poleTopY = -44;
+    const wave = Math.sin(now * 0.006 + b.x * 0.04) * 2.5;
+    const poleTopY = -56;
     ctx.strokeStyle = '#24221C';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3.4;
     ctx.beginPath();
-    ctx.moveTo(0, 4);
+    ctx.moveTo(0, 5);
     ctx.lineTo(0, poleTopY);
     ctx.stroke();
 
     ctx.fillStyle = '#F59E0B';
     ctx.strokeStyle = '#24221C';
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(0, poleTopY - 2, 3.6, 0, Math.PI * 2);
+    ctx.arc(0, poleTopY - 2, 4.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     // Waving planted banner with faction crest
     const fx = 2;
     const fy = poleTopY + 1 + wave * 0.3;
-    const fw = 32;
-    const fh = 21;
+    const fw = 40;
+    const fh = 26;
     if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
       ctx.save();
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(fx, fy, fw, fh);
       ctx.drawImage(crestImg, fx + 1, fy + 1, fw - 2, fh - 2);
       ctx.strokeStyle = factionColor;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.strokeRect(fx, fy, fw, fh);
       ctx.restore();
     } else {
       ctx.fillStyle = factionColor;
       ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
       ctx.fillRect(fx, fy, fw, fh);
       ctx.strokeRect(fx, fy, fw, fh);
     }
@@ -2981,21 +2986,21 @@ function renderBuilding(
     ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
     if (isFortLine) {
       ctx.beginPath();
-      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+      ctx.fillRect(-visW * 0.5, -visH * 0.5, visW, visH);
     }
   }
 
   if (!isFortLine || b.hp < b.maxHp || isSelected) {
     const hpRatio = Math.max(0, b.hp / b.maxHp);
-    const barW = isFortLine ? 32 : b.width * 0.84;
-    const barY = isFortLine ? -22 : -b.height * 0.5 - 11;
+    const barW = isFortLine ? 34 : visW * 0.84;
+    const barY = isFortLine ? -24 : -visH * 0.5 - 12;
     ctx.fillStyle = 'rgba(36, 34, 28, 0.85)';
-    ctx.fillRect(-barW * 0.5, barY, barW, isFortLine ? 4 : 5);
+    ctx.fillRect(-barW * 0.5, barY, barW, isFortLine ? 4.5 : 5.5);
     ctx.fillStyle = factionColor;
-    ctx.fillRect(-barW * 0.5, barY, barW * hpRatio, isFortLine ? 4 : 5);
+    ctx.fillRect(-barW * 0.5, barY, barW * hpRatio, isFortLine ? 4.5 : 5.5);
   }
 
   ctx.restore();
@@ -3313,13 +3318,13 @@ function renderActiveMissile(
   const angle = Math.atan2(m.vy, m.vx);
   const arcLift = Math.sin(Math.min(1, m.progress) * Math.PI) * 58;
   const sprite = atlas[m.kind];
-  const drawH = m.kind === 'missile_3' ? 56 : m.kind === 'missile_2' ? 48 : 42;
+  const drawH = m.kind === 'missile_3' ? 72 : m.kind === 'missile_2' ? 62 : 54;
 
   // Ground shadow
   ctx.save();
   ctx.fillStyle = 'rgba(36, 34, 28, 0.25)';
   ctx.beginPath();
-  ctx.ellipse(m.x, m.y + 12, 14, 7, 0, 0, Math.PI * 2);
+  ctx.ellipse(m.x, m.y + 12, 16, 8, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
@@ -3328,12 +3333,12 @@ function renderActiveMissile(
   ctx.rotate(angle + Math.PI * 0.5);
 
   // Thruster exhaust flame below rocket tail
-  const flameH = 16 + Math.sin(now * 0.04) * 5;
+  const flameH = 20 + Math.sin(now * 0.04) * 6;
   ctx.fillStyle = '#FB923C';
   ctx.beginPath();
-  ctx.moveTo(-6, drawH * 0.44);
+  ctx.moveTo(-7, drawH * 0.44);
   ctx.lineTo(0, drawH * 0.44 + flameH);
-  ctx.lineTo(6, drawH * 0.44);
+  ctx.lineTo(7, drawH * 0.44);
   ctx.closePath();
   ctx.fill();
 
@@ -3389,7 +3394,7 @@ function renderUnit(
 
     ctx.globalAlpha = fade;
     if (sprite) {
-      const spriteSize = 38;
+      const spriteSize = u.kind === 'bomber' ? 56 : u.kind === 'flag_bearer' ? 54 : 52;
       const drawW = spriteSize;
       const drawH = spriteSize * 1.15;
       const cols = 2;
@@ -3403,14 +3408,14 @@ function renderUnit(
         for (let c = 0; c < cols; c++) {
           const idx = r * cols + c;
           const pieceAngle = u.angle + (c === 0 ? -1 : 1) * 0.9 + (r - 1) * 0.85 + seed * 2.4 + idx * 0.45;
-          const speedDist = 20 + ((idx * 17 + Math.round(seed * 29)) % 24);
+          const speedDist = 24 + ((idx * 17 + Math.round(seed * 29)) % 28);
           const dist = speedDist * progress;
           const spin = (idx % 2 === 0 ? 1 : -1) * progress * (2.6 + (idx % 3) * 0.9);
           const ox = (c - 0.5) * dstPieceW;
           const oy = (r - 1) * dstPieceH;
 
           ctx.save();
-          ctx.translate(Math.cos(pieceAngle) * dist, Math.sin(pieceAngle) * dist - Math.sin(progress * Math.PI) * 10);
+          ctx.translate(Math.cos(pieceAngle) * dist, Math.sin(pieceAngle) * dist - Math.sin(progress * Math.PI) * 12);
           ctx.rotate(u.angle + Math.PI * 0.5 + spin);
           ctx.drawImage(
             sprite.canvas,
@@ -3430,7 +3435,7 @@ function renderUnit(
       for (let i = 0; i < 5; i++) {
         const a = seed * Math.PI * 2 + (i * Math.PI * 2) / 5;
         ctx.fillStyle = '#24221C';
-        ctx.fillRect(Math.cos(a) * progress * 24 - 4, Math.sin(a) * progress * 24 - 4, 8, 8);
+        ctx.fillRect(Math.cos(a) * progress * 28 - 5, Math.sin(a) * progress * 28 - 5, 10, 10);
       }
     }
     ctx.restore();
@@ -3449,7 +3454,7 @@ function renderUnit(
 
     ctx.globalAlpha = fade;
     if (hull && turret) {
-      const hullW = 68;
+      const hullW = 98;
       const hullH = hullW * (hull.height / Math.max(1, hull.width));
       const ringLocalX = ((hull.pivotX ?? 0.55) - 0.5) * hullW;
       const ringLocalY = ((hull.pivotY ?? 0.5) - 0.5) * hullH;
@@ -3460,7 +3465,7 @@ function renderUnit(
       const tpY = (turret.pivotY ?? 0.5) * turretH;
 
       // Hull slides back slightly and chars pure black
-      const hullSlide = Math.min(1, progress * 2.2) * 8;
+      const hullSlide = Math.min(1, progress * 2.2) * 11;
       ctx.save();
       ctx.translate(-Math.cos(u.angle) * hullSlide, -Math.sin(u.angle) * hullSlide);
       ctx.rotate(u.angle + (seed - 0.5) * 0.16 * progress);
@@ -3482,8 +3487,8 @@ function renderUnit(
       // Turret pops upward and flies outward & spins while blackened
       const flyAngle = turretAngle + (seed - 0.5) * 2.1 + 0.55;
       const flyEase = 1 - Math.pow(1 - Math.min(1, progress * 1.15), 2);
-      const sepDist = 54 * flyEase;
-      const arcLift = Math.sin(Math.min(1, progress * 1.25) * Math.PI) * 30;
+      const sepDist = 72 * flyEase;
+      const arcLift = Math.sin(Math.min(1, progress * 1.25) * Math.PI) * 38;
       const turretSpin = (seed > 0.5 ? 1 : -1) * flyEase * 3.1;
       const tx = startRingX + Math.cos(flyAngle) * sepDist;
       const ty = startRingY + Math.sin(flyAngle) * sepDist - arcLift;
@@ -3493,7 +3498,7 @@ function renderUnit(
       ctx.globalAlpha = fade * 0.35;
       ctx.fillStyle = '#09090B';
       ctx.beginPath();
-      ctx.ellipse(startRingX + Math.cos(flyAngle) * sepDist, startRingY + Math.sin(flyAngle) * sepDist + 6, 16, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(startRingX + Math.cos(flyAngle) * sepDist, startRingY + Math.sin(flyAngle) * sepDist + 8, 22, 14, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
@@ -3506,32 +3511,33 @@ function renderUnit(
     } else {
       ctx.fillStyle = '#111111';
       ctx.beginPath();
-      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, u.radius * 1.25, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
     return;
   }
 
+  const ringRadius = u.kind === 'tank' ? u.radius + 5 : u.radius + 3;
   if (isSelected && !u.isDead) {
     ctx.strokeStyle = '#1D4ED8';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(0, 0, u.radius + 6, 0, Math.PI * 2);
+    ctx.arc(0, 0, ringRadius + 6, 0, Math.PI * 2);
     ctx.stroke();
   }
 
   ctx.strokeStyle = factionColor;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.4;
   ctx.beginPath();
-  ctx.arc(0, 0, u.radius + 1, 0, Math.PI * 2);
+  ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
   ctx.stroke();
 
   if (u.windupTimer > 0 && !u.isDead && u.kind === 'tank') {
     ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
-    ctx.arc(0, 0, u.radius + 8, 0, Math.PI * 2);
+    ctx.arc(0, 0, ringRadius + 8, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -3539,10 +3545,10 @@ function renderUnit(
     const hull = atlas.tank_hull;
     const turret = atlas.tank_turret;
     const turretAngle = u.turretAngle ?? u.angle;
-    const recoilShift = -u.recoil * 5;
+    const recoilShift = -u.recoil * 6;
 
     if (hull && turret) {
-      const hullW = 68;
+      const hullW = 98;
       const hullH = hullW * (hull.height / Math.max(1, hull.width));
       const ringLocalX = ((hull.pivotX ?? 0.55) - 0.5) * hullW;
       const ringLocalY = ((hull.pivotY ?? 0.5) - 0.5) * hullH;
@@ -3577,44 +3583,44 @@ function renderUnit(
     } else {
       ctx.fillStyle = '#3F4D28';
       ctx.beginPath();
-      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, u.radius * 1.25, 0, Math.PI * 2);
       ctx.fill();
     }
 
     if (u.hitFlash > 0) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
       ctx.beginPath();
-      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, u.radius * 1.25, 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
     ctx.save();
-    const recoilShift = -u.recoil * 4;
+    const recoilShift = -u.recoil * 5;
     ctx.rotate(u.angle + Math.PI * 0.5);
     ctx.translate(0, -recoilShift);
-    const spriteSize = u.kind === 'bomber' ? 42 : u.kind === 'flag_bearer' ? 40 : 38;
+    const spriteSize = u.kind === 'bomber' ? 56 : u.kind === 'flag_bearer' ? 54 : 52;
     const drawn = drawCroppedSprite(ctx, atlas, u.kind, 0, 0, spriteSize, spriteSize * 1.15);
     if (!drawn) {
       ctx.fillStyle = '#24221C';
       ctx.beginPath();
-      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, u.radius * 1.2, 0, Math.PI * 2);
       ctx.fill();
     }
     if (u.hitFlash > 0) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
       ctx.beginPath();
-      ctx.arc(0, 0, u.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, u.radius * 1.2, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
     if (u.kind === 'flag_bearer' && !u.isDead) {
       // Dynamic territory influence halo around Flag-Bearer
-      const pulseR = u.radius + (isSelected ? 14 : 10) + Math.sin(now * 0.005 + u.x * 0.02) * 2;
+      const pulseR = u.radius + (isSelected ? 18 : 13) + Math.sin(now * 0.005 + u.x * 0.02) * 2.2;
       ctx.save();
       ctx.strokeStyle = isSelected ? '#F59E0B' : factionColor;
       ctx.globalAlpha = isSelected ? 0.72 : 0.36;
-      ctx.lineWidth = isSelected ? 2.4 : 1.8;
+      ctx.lineWidth = isSelected ? 2.6 : 2;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
@@ -3623,12 +3629,12 @@ function renderUnit(
       ctx.restore();
 
       // Upright faction crest standard flying above the Flag-Bearer
-      const wave = Math.sin(now * 0.008 + u.x * 0.03) * 1.6;
-      const poleX = 10;
-      const poleBaseY = 4;
-      const poleTopY = -30;
+      const wave = Math.sin(now * 0.008 + u.x * 0.03) * 1.8;
+      const poleX = 13;
+      const poleBaseY = 5;
+      const poleTopY = -38;
       ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(poleX, poleBaseY);
       ctx.lineTo(poleX, poleTopY);
@@ -3636,11 +3642,11 @@ function renderUnit(
 
       ctx.fillStyle = '#F59E0B';
       ctx.beginPath();
-      ctx.arc(poleX, poleTopY, 2.6, 0, Math.PI * 2);
+      ctx.arc(poleX, poleTopY, 3, 0, Math.PI * 2);
       ctx.fill();
 
-      const flagW = 20;
-      const flagH = 13;
+      const flagW = 26;
+      const flagH = 17;
       const flagX = poleX + 1;
       const flagY = poleTopY + 1 + wave * 0.35;
       if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
@@ -3649,7 +3655,7 @@ function renderUnit(
         ctx.fillRect(flagX, flagY, flagW, flagH);
         ctx.drawImage(crestImg, flagX + 1, flagY + 1, flagW - 2, flagH - 2);
         ctx.strokeStyle = factionColor;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.6;
         ctx.strokeRect(flagX, flagY, flagW, flagH);
         ctx.restore();
       } else {
@@ -3660,11 +3666,12 @@ function renderUnit(
   }
 
   if ((u.hp < u.maxHp || isSelected) && !u.isDead) {
-    const bw = u.kind === 'tank' ? 36 : 24;
+    const bw = u.kind === 'tank' ? 46 : 30;
+    const hpBarY = -u.radius - 16;
     ctx.fillStyle = 'rgba(36, 34, 28, 0.85)';
-    ctx.fillRect(-bw * 0.5, -u.radius - 10, bw, 3.5);
+    ctx.fillRect(-bw * 0.5, hpBarY, bw, 4);
     ctx.fillStyle = factionColor;
-    ctx.fillRect(-bw * 0.5, -u.radius - 10, bw * Math.max(0, u.hp / u.maxHp), 3.5);
+    ctx.fillRect(-bw * 0.5, hpBarY, bw * Math.max(0, u.hp / u.maxHp), 4);
   }
 
   ctx.restore();

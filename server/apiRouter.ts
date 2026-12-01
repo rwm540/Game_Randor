@@ -218,7 +218,10 @@ export function createPaidApiRouter(cfg: ServerSecurityConfig): express.Router {
   router.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
-      if (!cfg.allowedOrigins.includes(origin)) {
+      const host = req.headers.host;
+      const isSameHost =
+        Boolean(host) && (origin === `http://${host}` || origin === `https://${host}`);
+      if (!cfg.allowedOrigins.includes(origin) && !isSameHost) {
         res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' });
         return;
       }

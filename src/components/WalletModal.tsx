@@ -232,7 +232,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 pointer-events-auto"
       role="dialog"
       aria-modal="true"
       data-testid="wallet-modal"

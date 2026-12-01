@@ -170,7 +170,7 @@ export default function App() {
       matchRef.current = nextState;
       const pLayout = getFactionLayout(nextState, 'player');
       const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
-      cameraRef.current.zoom = isNarrow ? 0.48 : 0.66;
+      cameraRef.current.zoom = isNarrow ? 0.66 : 0.88;
       cameraRef.current.x = pLayout.castleX + pLayout.dirX * 260;
       cameraRef.current.y = pLayout.castleY + pLayout.dirY * 140;
       document.body.dataset.state = 'playing';

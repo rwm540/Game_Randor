@@ -168,6 +168,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-20 flex flex-col px-3 py-2.5 sm:px-5 sm:py-3.5 overflow-y-auto pointer-events-none">
       <div className="w-full max-w-5xl mx-auto flex flex-col gap-2.5 pointer-events-auto pb-4">
         {/* Top Bar ABOVE Start Menu: Wallet -> Vault (beside Wallet) -> Tournaments */}
@@ -457,6 +458,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {dict.controlsHint}
         </div>
       </div>
+    </div>
 
       {/* Wallet Modal */}
       {walletModalOpen && (
@@ -491,6 +493,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           onRefreshAll={session ? refreshAuthedData : refreshPublicPaidData}
         />
       )}
-    </div>
+    </>
   );
 };
