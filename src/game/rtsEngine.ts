@@ -25,6 +25,7 @@ import {
   generateRandomMapSeed,
   isPointNearRoad,
 } from './terrain';
+import { SpatialGrid } from './spatialGrid';
 import {
   ActiveMissile,
   AiBuildPlan,
@@ -250,6 +251,211 @@ export interface SimEvent {
 
 export interface StepResult {
   events: SimEvent[];
+}
+
+// ============================================================================
+// Zero-Allocation Spatial Grids, Scratch Containers & Projectile Pool
+// ============================================================================
+const FACTION_INDEX: Record<Faction, number> = {
+  player: 0,
+  enemy_1: 1,
+  enemy_2: 2,
+  enemy_3: 3,
+  enemy_4: 4,
+  enemy_5: 5,
+  enemy_6: 6,
+  enemy_7: 7,
+  enemy_8: 8,
+  enemy_9: 9,
+  enemy_10: 10,
+  enemy_11: 11,
+  enemy_12: 12,
+};
+const NUM_FACTIONS = 13;
+const hostileMatrix = new Uint8Array(NUM_FACTIONS * NUM_FACTIONS);
+
+const unitGrid = new SpatialGrid(140);
+const buildingGrid = new SpatialGrid(160);
+const wallGrid = new SpatialGrid(120);
+const trenchGrid = new SpatialGrid(120);
+const nodeGrid = new SpatialGrid(180);
+const treeGrid = new SpatialGrid(180);
+
+const scratchLivingUnits: Unit[] = [];
+const scratchLivingBuildings: Building[] = [];
+const scratchLivingWalls: Building[] = [];
+const scratchActiveTrenches: Building[] = [];
+const scratchUnitById = new Map<string, Unit>();
+const scratchBuildingById = new Map<string, Building>();
+const scratchAliveUnitIds = new Set<string>();
+const scratchCompletedQueueIds = new Set<string>();
+const scratchActiveBarracks = new Set<string>();
+const scratchFallenFactions = new Set<Faction>();
+const scratchLivingCastleFactions = new Set<Faction>();
+const scratchEvents: SimEvent[] = [];
+
+// Pre-allocated faction accumulators for single-pass economy
+const ecoHasCastle = new Uint8Array(NUM_FACTIONS);
+const ecoDWater = new Float64Array(NUM_FACTIONS);
+const ecoDWheat = new Float64Array(NUM_FACTIONS);
+const ecoDWood = new Float64Array(NUM_FACTIONS);
+const ecoDStone = new Float64Array(NUM_FACTIONS);
+const ecoUnitCount = new Int32Array(NUM_FACTIONS);
+const ecoQueuedCount = new Int32Array(NUM_FACTIONS);
+const ecoFarms = new Int32Array(NUM_FACTIONS);
+const ecoQuarries = new Int32Array(NUM_FACTIONS);
+const ecoPopCap = new Int32Array(NUM_FACTIONS);
+const ecoWorkforceEff = new Float64Array(NUM_FACTIONS);
+
+// Scratch target holder reused inside unit loop (0 per-unit objects allocated)
+const scratchTarget = {
+  found: false,
+  id: '',
+  x: 0,
+  y: 0,
+  radius: 0,
+  isBuilding: false,
+  dist: Infinity,
+};
+
+// Reusable Projectile Object Pool (no fixed limit; soft-capped on release)
+const PROJECTILE_POOL_MAX = 2048;
+const projectilePool: Projectile[] = [];
+
+function acquireProjectile(
+  id: string,
+  faction: Faction,
+  kind: Projectile['kind'],
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  damage: number,
+  radius: number,
+  ttl: number,
+  targetX: number,
+  targetY: number
+): Projectile {
+  const p = projectilePool.pop();
+  if (p) {
+    p.id = id;
+    p.faction = faction;
+    p.kind = kind;
+    p.x = x;
+    p.y = y;
+    p.vx = vx;
+    p.vy = vy;
+    p.damage = damage;
+    p.radius = radius;
+    p.ttl = ttl;
+    p.targetX = targetX;
+    p.targetY = targetY;
+    return p;
+  }
+  return { id, faction, kind, x, y, vx, vy, damage, radius, ttl, targetX, targetY };
+}
+
+function releaseProjectile(p: Projectile): void {
+  if (projectilePool.length < PROJECTILE_POOL_MAX) {
+    projectilePool.push(p);
+  }
+}
+
+let cachedEnvSeed = -1;
+let cachedEnvTreeLen = -1;
+let cachedEnvNodeLen = -1;
+function ensureStaticEnvGrids(state: RtsMatchState): void {
+  const trees = state.trees;
+  const nodes = state.resourceNodes;
+  const tLen = trees ? trees.length : 0;
+  const nLen = nodes.length;
+  if (cachedEnvSeed !== state.terrainSeed || cachedEnvNodeLen !== nLen) {
+    nodeGrid.clear(state.worldWidth, state.worldHeight, nLen);
+    for (let i = 0; i < nLen; i++) {
+      nodeGrid.insert(i, nodes[i].x, nodes[i].y);
+    }
+    cachedEnvNodeLen = nLen;
+  }
+  if (cachedEnvSeed !== state.terrainSeed || cachedEnvTreeLen !== tLen) {
+    treeGrid.clear(state.worldWidth, state.worldHeight, tLen);
+    if (trees) {
+      for (let i = 0; i < tLen; i++) {
+        treeGrid.insert(i, trees[i].x, trees[i].y);
+      }
+    }
+    cachedEnvTreeLen = tLen;
+  }
+  cachedEnvSeed = state.terrainSeed;
+}
+
+function rebuildSpatialIndices(state: RtsMatchState): void {
+  scratchLivingUnits.length = 0;
+  scratchLivingBuildings.length = 0;
+  scratchLivingWalls.length = 0;
+  scratchActiveTrenches.length = 0;
+  scratchUnitById.clear();
+  scratchBuildingById.clear();
+
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (!u.isDead && u.hp > 0) {
+      scratchLivingUnits.push(u);
+      scratchUnitById.set(u.id, u);
+    }
+  }
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp <= 0) continue;
+    scratchLivingBuildings.push(b);
+    scratchBuildingById.set(b.id, b);
+    if (b.kind === 'wall') {
+      scratchLivingWalls.push(b);
+    } else if (b.kind === 'trench' && b.buildProgress >= 1) {
+      scratchActiveTrenches.push(b);
+    }
+  }
+
+  unitGrid.clear(state.worldWidth, state.worldHeight, scratchLivingUnits.length);
+  for (let i = 0; i < scratchLivingUnits.length; i++) {
+    unitGrid.insert(i, scratchLivingUnits[i].x, scratchLivingUnits[i].y);
+  }
+
+  buildingGrid.clear(state.worldWidth, state.worldHeight, scratchLivingBuildings.length);
+  for (let i = 0; i < scratchLivingBuildings.length; i++) {
+    buildingGrid.insert(i, scratchLivingBuildings[i].x, scratchLivingBuildings[i].y);
+  }
+
+  wallGrid.clear(state.worldWidth, state.worldHeight, scratchLivingWalls.length);
+  for (let i = 0; i < scratchLivingWalls.length; i++) {
+    wallGrid.insert(i, scratchLivingWalls[i].x, scratchLivingWalls[i].y);
+  }
+
+  trenchGrid.clear(state.worldWidth, state.worldHeight, scratchActiveTrenches.length);
+  for (let i = 0; i < scratchActiveTrenches.length; i++) {
+    trenchGrid.insert(i, scratchActiveTrenches[i].x, scratchActiveTrenches[i].y);
+  }
+}
+
+function rebuildHostileMatrix(state: RtsMatchState): void {
+  hostileMatrix.fill(1);
+  for (let i = 0; i < NUM_FACTIONS; i++) {
+    hostileMatrix[i * NUM_FACTIONS + i] = 0;
+  }
+  for (let i = 0; i < state.pacts.length; i++) {
+    const p = state.pacts[i];
+    if (p.kind !== 'alliance_permanent' && p.remainingSeconds <= 0) continue;
+    const ia = FACTION_INDEX[p.factionA];
+    const ib = FACTION_INDEX[p.factionB];
+    if (ia !== undefined && ib !== undefined) {
+      hostileMatrix[ia * NUM_FACTIONS + ib] = 0;
+      hostileMatrix[ib * NUM_FACTIONS + ia] = 0;
+    }
+  }
+}
+
+function isHostileIndexed(a: Faction, b: Faction): boolean {
+  if (a === b) return false;
+  return hostileMatrix[FACTION_INDEX[a] * NUM_FACTIONS + FACTION_INDEX[b]] === 1;
 }
 
 export interface MatchCreateOptions {
@@ -2295,88 +2501,151 @@ export function issueMoveArcCommand(
 }
 
 function updateResourceEconomy(state: RtsMatchState, dt: number): void {
-  const activeFactions: Faction[] = ['player', ...state.activeEnemyFactions];
+  ensureStaticEnvGrids(state);
 
-  for (const faction of activeFactions) {
-    const castleAlive = state.buildings.some(
-      (b) => b.faction === faction && b.kind === 'castle' && b.hp > 0
-    );
-    if (!castleAlive) continue;
+  ecoHasCastle.fill(0);
+  ecoDWater.fill(0);
+  ecoDWheat.fill(0);
+  ecoDWood.fill(0);
+  ecoDStone.fill(0);
+  ecoUnitCount.fill(0);
+  ecoQueuedCount.fill(0);
+  ecoFarms.fill(0);
+  ecoQuarries.fill(0);
+  ecoPopCap.fill(0);
+  ecoWorkforceEff.fill(1);
 
-    const res = state.factionResources[faction];
-    const fBuildings = state.buildings.filter(
-      (b) => b.faction === faction && b.hp > 0 && b.buildProgress >= 1
-    );
-    const fUnits = countFactionUnits(state.units, faction);
-
-    const wf = computeFactionWorkforceStats(
-      state.buildings,
-      state.units,
-      state.trainingQueue,
-      faction
-    );
-
-    let dWater = 0;
-    let dWheat = 0;
-    let dWood = 0;
-    let dStone = 0;
-
-    for (const b of fBuildings) {
-      const bp = BUILDING_BLUEPRINTS[b.kind];
-      // Fair unified economy rules for both human and AI factions (workforce scales farms/quarries)
-      let mult = 1.0;
-      if (b.kind === 'farm' || b.kind === 'quarry') {
-        const nearNode = state.resourceNodes.some(
-          (n) =>
-            n.remaining > 0 &&
-            Math.hypot(n.x - b.x, n.y - b.y) < 220 &&
-            ((b.kind === 'farm' && (n.kind === 'water' || n.kind === 'wheat')) ||
-              (b.kind === 'quarry' && (n.kind === 'wood' || n.kind === 'stone')))
-        );
-        const nearTree =
-          b.kind === 'quarry' &&
-          state.trees?.some((t) => Math.hypot(t.x - b.x, t.y - b.y) < 180);
-        if (nearNode || nearTree) mult *= 1.65;
-        mult *= wf.workforceEfficiency;
-      }
-      dWater += bp.waterPerSec * mult;
-      dWheat += bp.wheatPerSec * mult;
-      dWood += bp.woodPerSec * mult;
-      dStone += bp.stonePerSec * mult;
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp <= 0) continue;
+    const fi = FACTION_INDEX[b.faction];
+    if (b.kind === 'castle') ecoHasCastle[fi] = 1;
+    else if (b.kind === 'farm') ecoFarms[fi] += 1;
+    else if (b.kind === 'quarry') ecoQuarries[fi] += 1;
+    if (b.buildProgress >= 1) {
+      ecoPopCap[fi] += BUILDING_BLUEPRINTS[b.kind].popBonus;
     }
+  }
 
-    for (const u of state.units) {
-      if (u.faction !== faction || u.isDead) continue;
-      let harvested = false;
-      for (const n of state.resourceNodes) {
+  for (let i = 0; i < state.trainingQueue.length; i++) {
+    const fi = FACTION_INDEX[state.trainingQueue[i].faction];
+    ecoQueuedCount[fi] += 1;
+  }
+
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (u.isDead) continue;
+    ecoUnitCount[FACTION_INDEX[u.faction]] += 1;
+  }
+
+  const activeFactions: Faction[] = ['player', ...state.activeEnemyFactions];
+  for (let k = 0; k < activeFactions.length; k++) {
+    const fi = FACTION_INDEX[activeFactions[k]];
+    const cap = Math.max(8, ecoPopCap[fi]);
+    ecoPopCap[fi] = cap;
+    const workerPop = ecoFarms[fi] * WORKERS_PER_FARM + ecoQuarries[fi] * WORKERS_PER_QUARRY;
+    const militaryPop = ecoUnitCount[fi] + ecoQueuedCount[fi];
+    const availForWorkers = Math.max(0, cap - militaryPop);
+    ecoWorkforceEff[fi] =
+      workerPop <= 0 ? 1 : Math.max(0.2, Math.min(1, availForWorkers / workerPop));
+  }
+
+  const nodes = state.resourceNodes;
+  const trees = state.trees;
+  const nodeBuf = nodeGrid.getResultBuffer();
+  const treeBuf = treeGrid.getResultBuffer();
+
+  // Single pass over buildings for income + spatial synergy lookup
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp <= 0 || b.buildProgress < 1) continue;
+    const fi = FACTION_INDEX[b.faction];
+    if (!ecoHasCastle[fi]) continue;
+
+    const bp = BUILDING_BLUEPRINTS[b.kind];
+    let mult = 1.0;
+    if (b.kind === 'farm' || b.kind === 'quarry') {
+      let nearNode = false;
+      const nCount = nodeGrid.queryRadius(b.x, b.y, 220);
+      for (let j = 0; j < nCount; j++) {
+        const n = nodes[nodeBuf[j]];
         if (n.remaining <= 0) continue;
-        if (Math.hypot(u.x - n.x, u.y - n.y) < n.radius + 80) {
-          const harvest = 1.15 * dt;
-          n.remaining = Math.max(0, n.remaining - harvest);
-          res[n.kind] += harvest;
-          harvested = true;
+        if (
+          ((b.kind === 'farm' && (n.kind === 'water' || n.kind === 'wheat')) ||
+            (b.kind === 'quarry' && (n.kind === 'wood' || n.kind === 'stone'))) &&
+          Math.hypot(n.x - b.x, n.y - b.y) < 220
+        ) {
+          nearNode = true;
           break;
         }
       }
-      if (!harvested && state.trees?.length) {
-        for (const t of state.trees) {
-          if (Math.hypot(u.x - t.x, u.y - t.y) < t.radius + 55) {
-            res.wood += 0.45 * dt;
+      let nearTree = false;
+      if (!nearNode && b.kind === 'quarry' && trees && trees.length > 0) {
+        const tCount = treeGrid.queryRadius(b.x, b.y, 180);
+        for (let j = 0; j < tCount; j++) {
+          const t = trees[treeBuf[j]];
+          if (Math.hypot(t.x - b.x, t.y - b.y) < 180) {
+            nearTree = true;
             break;
           }
         }
       }
+      if (nearNode || nearTree) mult *= 1.65;
+      mult *= ecoWorkforceEff[fi];
     }
+    ecoDWater[fi] += bp.waterPerSec * mult;
+    ecoDWheat[fi] += bp.wheatPerSec * mult;
+    ecoDWood[fi] += bp.woodPerSec * mult;
+    ecoDStone[fi] += bp.stonePerSec * mult;
+  }
 
+  // Single pass over units for harvesting via SpatialGrid (O(1) local cells instead of scanning all trees)
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (u.isDead) continue;
+    const fi = FACTION_INDEX[u.faction];
+    if (!ecoHasCastle[fi]) continue;
+    const res = state.factionResources[u.faction];
+
+    let harvested = false;
+    const nCount = nodeGrid.queryRadius(u.x, u.y, 130);
+    for (let j = 0; j < nCount; j++) {
+      const n = nodes[nodeBuf[j]];
+      if (n.remaining <= 0) continue;
+      if (Math.hypot(u.x - n.x, u.y - n.y) < n.radius + 80) {
+        const harvest = 1.15 * dt;
+        n.remaining = Math.max(0, n.remaining - harvest);
+        res[n.kind] += harvest;
+        harvested = true;
+        break;
+      }
+    }
+    if (!harvested && trees && trees.length > 0) {
+      const tCount = treeGrid.queryRadius(u.x, u.y, 95);
+      for (let j = 0; j < tCount; j++) {
+        const t = trees[treeBuf[j]];
+        if (Math.hypot(u.x - t.x, u.y - t.y) < t.radius + 55) {
+          res.wood += 0.45 * dt;
+          break;
+        }
+      }
+    }
+  }
+
+  for (let k = 0; k < activeFactions.length; k++) {
+    const faction = activeFactions[k];
+    const fi = FACTION_INDEX[faction];
+    if (!ecoHasCastle[fi]) continue;
+    const res = state.factionResources[faction];
+    const fUnits = ecoUnitCount[fi];
     const foodUpkeep = fUnits * 0.2;
-    res.water = Math.max(0, res.water + (dWater - foodUpkeep) * dt);
-    res.wheat = Math.max(0, res.wheat + (dWheat - foodUpkeep) * dt);
-    res.wood += dWood * dt;
-    res.stone += dStone * dt;
-    // Never passively mint dollars; dollars only come from Market resource sales.
+    res.water = Math.max(0, res.water + (ecoDWater[fi] - foodUpkeep) * dt);
+    res.wheat = Math.max(0, res.wheat + (ecoDWheat[fi] - foodUpkeep) * dt);
+    res.wood += ecoDWood[fi] * dt;
+    res.stone += ecoDStone[fi] * dt;
 
     state.factionRationEfficiency[faction] = computeRationEfficiency(res, fUnits);
-    state.factionPopCap[faction] = computePopCap(state.buildings, faction);
+    state.factionPopCap[faction] = ecoPopCap[fi];
   }
 }
 
@@ -2403,29 +2672,49 @@ function refreshAiDiscoveredFactions(state: RtsMatchState, faction: EnemyFaction
     state.aiDiscoveredFactions = {} as Record<EnemyFaction, Faction[]>;
   }
   const current = state.aiDiscoveredFactions[faction] ?? [];
-  const livingCastles = new Set(
-    state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).map((b) => b.faction)
-  );
+  const livingCastles = scratchLivingCastleFactions;
+  livingCastles.clear();
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.kind === 'castle' && b.hp > 0) livingCastles.add(b.faction);
+  }
   const discovered = new Set<Faction>(current.filter((f) => livingCastles.has(f)));
 
-  const observers: Array<{ x: number; y: number }> = [
-    ...state.units.filter((u) => u.faction === faction && !u.isDead).map((u) => ({ x: u.x, y: u.y })),
-    ...state.buildings.filter((b) => b.faction === faction && b.hp > 0).map((b) => ({ x: b.x, y: b.y })),
-  ];
+  // SpatialGrid-accelerated AI reconnaissance (replaces O(observers * allEntities) nested scan)
+  const uBuf = unitGrid.getResultBuffer();
+  const bBuf = buildingGrid.getResultBuffer();
+  const visionSq = AI_RECON_VISION_RADIUS * AI_RECON_VISION_RADIUS;
 
-  for (const obs of observers) {
-    for (const u of state.units) {
-      if (u.isDead || discovered.has(u.faction) || !areFactionsHostile(state, faction, u.faction)) continue;
-      if (Math.hypot(u.x - obs.x, u.y - obs.y) <= AI_RECON_VISION_RADIUS) {
-        discovered.add(u.faction);
+  const scanObserver = (ox: number, oy: number) => {
+    const uHits = unitGrid.queryRadius(ox, oy, AI_RECON_VISION_RADIUS);
+    for (let j = 0; j < uHits; j++) {
+      const other = scratchLivingUnits[uBuf[j]];
+      if (!other || discovered.has(other.faction) || !isHostileIndexed(faction, other.faction)) continue;
+      const dx = other.x - ox;
+      const dy = other.y - oy;
+      if (dx * dx + dy * dy <= visionSq) {
+        discovered.add(other.faction);
       }
     }
-    for (const b of state.buildings) {
-      if (b.hp <= 0 || discovered.has(b.faction) || !areFactionsHostile(state, faction, b.faction)) continue;
-      if (Math.hypot(b.x - obs.x, b.y - obs.y) <= AI_RECON_VISION_RADIUS) {
-        discovered.add(b.faction);
+    const bHits = buildingGrid.queryRadius(ox, oy, AI_RECON_VISION_RADIUS);
+    for (let j = 0; j < bHits; j++) {
+      const ob = scratchLivingBuildings[bBuf[j]];
+      if (!ob || discovered.has(ob.faction) || !isHostileIndexed(faction, ob.faction)) continue;
+      const dx = ob.x - ox;
+      const dy = ob.y - oy;
+      if (dx * dx + dy * dy <= visionSq) {
+        discovered.add(ob.faction);
       }
     }
+  };
+
+  for (let i = 0; i < scratchLivingUnits.length; i++) {
+    const u = scratchLivingUnits[i];
+    if (u.faction === faction) scanObserver(u.x, u.y);
+  }
+  for (let i = 0; i < scratchLivingBuildings.length; i++) {
+    const b = scratchLivingBuildings[i];
+    if (b.faction === faction) scanObserver(b.x, b.y);
   }
 
   const result = Array.from(discovered);
@@ -3090,7 +3379,8 @@ export function stepSimulation(
   rawDt: number,
   particles?: Particle[]
 ): StepResult {
-  const events: SimEvent[] = [];
+  const events = scratchEvents;
+  events.length = 0;
   if (state.phase !== 'playing') return { events };
 
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
@@ -3099,10 +3389,12 @@ export function stepSimulation(
     state.cameraShake = Math.max(0, state.cameraShake - dt * 2.6);
   }
 
-  for (const b of state.buildings) {
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
     if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt);
   }
-  for (const u of state.units) {
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
     if (u.hitFlash > 0) u.hitFlash = Math.max(0, u.hitFlash - dt);
     if (u.recoil > 0) u.recoil = Math.max(0, u.recoil - dt * 6);
   }
@@ -3126,31 +3418,34 @@ export function stepSimulation(
     state.lastEventCounter += 1;
   }
 
-  // 0. Advance Timed Diplomacy Pacts
+  // 0. Advance Timed Diplomacy Pacts (in-place compaction)
   if (state.pacts.length > 0) {
-    const expiredMessages: string[] = [];
-    for (const pact of state.pacts) {
+    let firstExpiredName: string | null = null;
+    let pactWrite = 0;
+    for (let i = 0; i < state.pacts.length; i++) {
+      const pact = state.pacts[i];
       if (pact.kind === 'peace_timed') {
         pact.remainingSeconds -= dt;
         if (pact.remainingSeconds <= 0) {
-          if (pact.factionA === 'player' || pact.factionB === 'player') {
+          if (!firstExpiredName && (pact.factionA === 'player' || pact.factionB === 'player')) {
             const other = pact.factionA === 'player' ? pact.factionB : pact.factionA;
-            expiredMessages.push(state.factionNames?.[other] ?? FACTION_META[other].labelFa);
+            firstExpiredName = state.factionNames?.[other] ?? FACTION_META[other].labelFa;
           }
+          continue;
         }
       }
+      state.pacts[pactWrite++] = pact;
     }
-    state.pacts = state.pacts.filter(
-      (p) => p.kind === 'alliance_permanent' || p.remainingSeconds > 0
-    );
-    if (expiredMessages.length > 0) {
-      state.lastEventMessage = `مهلت صلح با ${expiredMessages[0]} به پایان رسید!`;
+    state.pacts.length = pactWrite;
+    if (firstExpiredName) {
+      state.lastEventMessage = `مهلت صلح با ${firstExpiredName} به پایان رسید!`;
       state.lastEventCounter += 1;
     }
   }
 
   // 1. Progress construction
-  for (const b of state.buildings) {
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
     if (b.buildProgress < 1 && b.hp > 0) {
       b.buildProgress = Math.min(1, b.buildProgress + dt * 0.58);
       if (b.buildProgress >= 1) {
@@ -3159,25 +3454,36 @@ export function stepSimulation(
     }
   }
 
-  // 2. Economy & Rations + Automated Buy/Sell Market Contracts
+  // 2. Economy & Rations + Throttled Automated Buy/Sell Market Contracts (runs tick 1 then every 250ms)
   updateResourceEconomy(state, dt);
-  processAutoTradeContracts(state);
+  if (state.autoTradeTimer === undefined || state.autoTradeTimer <= 0) {
+    processAutoTradeContracts(state);
+    state.autoTradeTimer = 0.25;
+  } else {
+    state.autoTradeTimer -= dt;
+  }
 
-  // 3. Barracks Training Queue (fair unified training rate governed solely by ration efficiency)
-  const completedQueueIds = new Set<string>();
-  const activePerBarracks = new Set<string>();
-  for (const order of state.trainingQueue) {
-    if (activePerBarracks.has(order.barracksId)) continue;
-    activePerBarracks.add(order.barracksId);
-    const barracks = state.buildings.find((b) => b.id === order.barracksId && b.hp > 0);
+  // 3. Barracks Training Queue (in-place compaction + O(1) barracks lookup via building map)
+  scratchBuildingById.clear();
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp > 0) scratchBuildingById.set(b.id, b);
+  }
+  scratchCompletedQueueIds.clear();
+  scratchActiveBarracks.clear();
+  for (let i = 0; i < state.trainingQueue.length; i++) {
+    const order = state.trainingQueue[i];
+    if (scratchActiveBarracks.has(order.barracksId)) continue;
+    scratchActiveBarracks.add(order.barracksId);
+    const barracks = scratchBuildingById.get(order.barracksId);
     if (!barracks) {
-      completedQueueIds.add(order.id);
+      scratchCompletedQueueIds.add(order.id);
       continue;
     }
     const eff = state.factionRationEfficiency[order.faction];
     order.remainingTime -= dt * eff;
     if (order.remainingTime <= 0) {
-      completedQueueIds.add(order.id);
+      scratchCompletedQueueIds.add(order.id);
       const placement = getFactionLayout(state, order.faction);
       const jitterY = (Math.random() - 0.5) * 44;
       const role: UnitRole =
@@ -3205,43 +3511,52 @@ export function stepSimulation(
       }
     }
   }
-  if (completedQueueIds.size > 0) {
-    state.trainingQueue = state.trainingQueue.filter((q) => !completedQueueIds.has(q.id));
-  }
-
-  // 4. All Active AI Rival Commanders
-  for (const rival of state.activeEnemyFactions) {
-    updateSingleRivalAi(state, rival, dt, events);
-  }
-
-  // 5. Decay transient tactical arcs & update cohesion
-  for (const arc of state.tacticalArcs) {
-    if (arc.ttl < 9000) arc.ttl -= dt;
-    arc.cohesionPct = Math.round(state.factionRationEfficiency[arc.faction] * 100);
-  }
-  state.tacticalArcs = state.tacticalArcs.filter((a) => a.ttl > 0);
-
-  // 6. Unit Movement, Target Acquisition, Windup & Firing (respects Diplomacy Pacts)
-  // Precompute hostility table + spatial structure lists once per tick to avoid O(N^2) pact scans
-  const allFactionsInMatch: Faction[] = ['player', ...state.activeEnemyFactions];
-  const hostileLookup = new Map<Faction, Set<Faction>>();
-  for (const fa of allFactionsInMatch) {
-    const foes = new Set<Faction>();
-    for (const fb of allFactionsInMatch) {
-      if (fa !== fb && areFactionsHostile(state, fa, fb)) foes.add(fb);
+  if (scratchCompletedQueueIds.size > 0) {
+    let qWrite = 0;
+    for (let i = 0; i < state.trainingQueue.length; i++) {
+      const q = state.trainingQueue[i];
+      if (!scratchCompletedQueueIds.has(q.id)) {
+        state.trainingQueue[qWrite++] = q;
+      }
     }
-    hostileLookup.set(fa, foes);
+    state.trainingQueue.length = qWrite;
   }
-  const isHostileFast = (a: Faction, b: Faction): boolean =>
-    a !== b && (hostileLookup.get(a)?.has(b) ?? true);
 
-  const livingUnits = state.units.filter((unit) => !unit.isDead);
-  const livingBuildings = state.buildings.filter((b) => b.hp > 0);
-  const livingWalls = livingBuildings.filter((b) => b.kind === 'wall');
-  const activeTrenches = livingBuildings.filter((b) => b.kind === 'trench' && b.buildProgress >= 1);
+  // Rebuild hostility matrix & spatial grids once before AI & Combat
+  rebuildHostileMatrix(state);
+  rebuildSpatialIndices(state);
+
+  // 4. All Active AI Rival Commanders (already throttled via per-faction aiTickTimers)
+  const unitsBeforeAi = state.units.length;
+  const buildingsBeforeAi = state.buildings.length;
+  for (let i = 0; i < state.activeEnemyFactions.length; i++) {
+    updateSingleRivalAi(state, state.activeEnemyFactions[i], dt, events);
+  }
+  if (state.units.length !== unitsBeforeAi || state.buildings.length !== buildingsBeforeAi) {
+    rebuildHostileMatrix(state);
+    rebuildSpatialIndices(state);
+  }
+
+  // 5. Decay transient tactical arcs & update cohesion (in-place compaction)
+  let arcWrite = 0;
+  for (let i = 0; i < state.tacticalArcs.length; i++) {
+    const arc = state.tacticalArcs[i];
+    if (arc.ttl < 9000) arc.ttl -= dt;
+    if (arc.ttl > 0) {
+      arc.cohesionPct = Math.round(state.factionRationEfficiency[arc.faction] * 100);
+      state.tacticalArcs[arcWrite++] = arc;
+    }
+  }
+  state.tacticalArcs.length = arcWrite;
+
+  // 6. Unit Movement, Spatial-Grid Target Acquisition, Throttled AI Scanning, Windup & Firing
   const hasRoads = Boolean(state.roads && state.roads.length > 0);
+  const unitBuf = unitGrid.getResultBuffer();
+  const bldBuf = buildingGrid.getResultBuffer();
+  const wallBuf = wallGrid.getResultBuffer();
 
-  for (const u of state.units) {
+  for (let ui = 0; ui < state.units.length; ui++) {
+    const u = state.units[ui];
     if (u.isDead) {
       u.koTimer -= dt;
       continue;
@@ -3253,55 +3568,122 @@ export function stepSimulation(
     }
 
     if (u.fireCooldown > 0) u.fireCooldown = Math.max(0, u.fireCooldown - dt);
+    if (u.aiScanCooldown !== undefined && u.aiScanCooldown > 0) {
+      u.aiScanCooldown -= dt;
+    }
 
-    let bestTarget: { id: string; x: number; y: number; radius: number; isBuilding: boolean } | null =
-      null;
-    let bestDist = Infinity;
+    scratchTarget.found = false;
+    scratchTarget.dist = Infinity;
     const aggroRadius = u.range + 190;
     const aggroRadiusSq = aggroRadius * aggroRadius;
 
-    for (const other of livingUnits) {
-      if (!isHostileFast(u.faction, other.faction)) continue;
-      const dx = other.x - u.x;
-      const dy = other.y - u.y;
-      const dSq = dx * dx + dy * dy;
-      if (dSq >= aggroRadiusSq) continue;
-      const d = Math.sqrt(dSq);
-      if (d < bestDist) {
-        bestDist = d;
-        bestTarget = {
-          id: other.id,
-          x: other.x,
-          y: other.y,
-          radius: other.radius,
-          isBuilding: false,
-        };
-      }
-    }
-    for (const b of livingBuildings) {
-      if (!isHostileFast(u.faction, b.faction)) continue;
-      // Infantry ignore 3D walls unless breached by tanks (bullets cannot damage 3D walls)
-      if (b.kind === 'wall' && u.kind !== 'tank') continue;
-      const maxCheck = aggroRadius + b.width * 0.35;
-      const dx = b.x - u.x;
-      const dy = b.y - u.y;
-      if (Math.abs(dx) > maxCheck || Math.abs(dy) > maxCheck) continue;
-      const d = Math.hypot(dx, dy) - b.width * 0.35;
-      if (d < aggroRadius && d < bestDist) {
-        bestDist = d;
-        bestTarget = {
-          id: b.id,
-          x: b.x,
-          y: b.y,
-          radius: b.width * 0.42,
-          isBuilding: true,
-        };
+    // Validate cached target in O(1) first; throttle redundant full AI SpatialGrid scans to ~260-380ms
+    let needSpatialScan = true;
+    if (u.faction !== 'player' && u.aiScanCooldown !== undefined && u.aiScanCooldown > 0) {
+      if (u.cachedTargetId) {
+        if (u.cachedTargetIsBuilding) {
+          const cb = scratchBuildingById.get(u.cachedTargetId);
+          if (cb && cb.hp > 0 && isHostileIndexed(u.faction, cb.faction)) {
+            const d = Math.hypot(cb.x - u.x, cb.y - u.y) - cb.width * 0.35;
+            if (d < aggroRadius) {
+              scratchTarget.found = true;
+              scratchTarget.id = cb.id;
+              scratchTarget.x = cb.x;
+              scratchTarget.y = cb.y;
+              scratchTarget.radius = cb.width * 0.42;
+              scratchTarget.isBuilding = true;
+              scratchTarget.dist = d;
+              needSpatialScan = false;
+            } else {
+              u.cachedTargetId = null;
+            }
+          } else {
+            u.cachedTargetId = null;
+          }
+        } else {
+          const cu = scratchUnitById.get(u.cachedTargetId);
+          if (cu && !cu.isDead && cu.hp > 0 && isHostileIndexed(u.faction, cu.faction)) {
+            const dSq = (cu.x - u.x) * (cu.x - u.x) + (cu.y - u.y) * (cu.y - u.y);
+            if (dSq < aggroRadiusSq) {
+              scratchTarget.found = true;
+              scratchTarget.id = cu.id;
+              scratchTarget.x = cu.x;
+              scratchTarget.y = cu.y;
+              scratchTarget.radius = cu.radius;
+              scratchTarget.isBuilding = false;
+              scratchTarget.dist = Math.sqrt(dSq);
+              needSpatialScan = false;
+            } else {
+              u.cachedTargetId = null;
+            }
+          } else {
+            u.cachedTargetId = null;
+          }
+        }
+      } else if (u.fireCooldown > 0.05) {
+        needSpatialScan = false;
       }
     }
 
+    if (needSpatialScan) {
+      const uHits = unitGrid.queryRadius(u.x, u.y, aggroRadius);
+      for (let j = 0; j < uHits; j++) {
+        const other = scratchLivingUnits[unitBuf[j]];
+        if (!isHostileIndexed(u.faction, other.faction)) continue;
+        const dx = other.x - u.x;
+        const dy = other.y - u.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq >= aggroRadiusSq) continue;
+        const d = Math.sqrt(dSq);
+        if (d < scratchTarget.dist) {
+          scratchTarget.found = true;
+          scratchTarget.dist = d;
+          scratchTarget.id = other.id;
+          scratchTarget.x = other.x;
+          scratchTarget.y = other.y;
+          scratchTarget.radius = other.radius;
+          scratchTarget.isBuilding = false;
+        }
+      }
+
+      const bHits = buildingGrid.queryRadius(u.x, u.y, aggroRadius + 130);
+      for (let j = 0; j < bHits; j++) {
+        const b = scratchLivingBuildings[bldBuf[j]];
+        if (!isHostileIndexed(u.faction, b.faction)) continue;
+        if (b.kind === 'wall' && u.kind !== 'tank') continue;
+        const maxCheck = aggroRadius + b.width * 0.35;
+        const dx = b.x - u.x;
+        const dy = b.y - u.y;
+        if (Math.abs(dx) > maxCheck || Math.abs(dy) > maxCheck) continue;
+        const d = Math.hypot(dx, dy) - b.width * 0.35;
+        if (d < aggroRadius && d < scratchTarget.dist) {
+          scratchTarget.found = true;
+          scratchTarget.dist = d;
+          scratchTarget.id = b.id;
+          scratchTarget.x = b.x;
+          scratchTarget.y = b.y;
+          scratchTarget.radius = b.width * 0.42;
+          scratchTarget.isBuilding = true;
+        }
+      }
+
+      if (u.faction !== 'player') {
+        u.aiScanCooldown = 0.26 + ((ui % 12) * 0.012);
+        if (scratchTarget.found) {
+          u.cachedTargetId = scratchTarget.id;
+          u.cachedTargetIsBuilding = scratchTarget.isBuilding;
+        } else {
+          u.cachedTargetId = null;
+        }
+      }
+    }
+
+    const hasTarget = scratchTarget.found;
+    const bestDist = scratchTarget.dist;
+
     if (u.kind === 'tank') {
-      const desiredTurret = bestTarget
-        ? Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x)
+      const desiredTurret = hasTarget
+        ? Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x)
         : u.angle;
       const curTurret = u.turretAngle ?? u.angle;
       const diff = Math.atan2(Math.sin(desiredTurret - curTurret), Math.cos(desiredTurret - curTurret));
@@ -3309,7 +3691,7 @@ export function stepSimulation(
       u.turretAngle = Math.abs(diff) <= maxTurn ? desiredTurret : curTurret + Math.sign(diff) * maxTurn;
     }
 
-    const fireUnitShot = (aimAngle: number, damageMult: number, emitAudio: boolean, targetPos?: { x: number; y: number }) => {
+    const fireUnitShot = (aimAngle: number, damageMult: number, emitAudio: boolean, txPos?: number, tyPos?: number) => {
       if (u.kind === 'tank') {
         u.turretAngle = aimAngle;
       } else {
@@ -3322,20 +3704,20 @@ export function stepSimulation(
       const projKind: Projectile['kind'] =
         u.kind === 'tank' ? 'shell' : u.kind === 'bomber' ? 'bomb' : 'bullet';
       const dmgScale = (0.8 + eff * 0.2) * damageMult;
-      const proj: Projectile = {
-        id: nextId(state, 'prj'),
-        faction: u.faction,
-        kind: projKind,
-        x: mx,
-        y: my,
-        vx: Math.cos(aimAngle) * projSpeed,
-        vy: Math.sin(aimAngle) * projSpeed,
-        damage: Math.max(4, Math.round(u.damage * dmgScale)),
-        radius: u.kind === 'tank' ? 7 : u.kind === 'bomber' ? 6.5 : 4.2,
-        ttl: 1.45,
-        targetX: targetPos?.x ?? mx + Math.cos(aimAngle) * u.range,
-        targetY: targetPos?.y ?? my + Math.sin(aimAngle) * u.range,
-      };
+      const proj = acquireProjectile(
+        nextId(state, 'prj'),
+        u.faction,
+        projKind,
+        mx,
+        my,
+        Math.cos(aimAngle) * projSpeed,
+        Math.sin(aimAngle) * projSpeed,
+        Math.max(4, Math.round(u.damage * dmgScale)),
+        u.kind === 'tank' ? 7 : u.kind === 'bomber' ? 6.5 : 4.2,
+        1.45,
+        txPos ?? mx + Math.cos(aimAngle) * u.range,
+        tyPos ?? my + Math.sin(aimAngle) * u.range
+      );
       state.projectiles.push(proj);
       u.recoil = 1;
       if (emitAudio) {
@@ -3351,11 +3733,17 @@ export function stepSimulation(
     if ((u.burstRemaining ?? 0) > 0) {
       u.burstShotTimer = (u.burstShotTimer ?? 0) - dt;
       if ((u.burstShotTimer ?? 0) <= 0) {
-        const baseAim = bestTarget
-          ? Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x)
+        const baseAim = hasTarget
+          ? Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x)
           : u.burstAimAngle ?? u.angle;
         const spread = (Math.random() - 0.5) * 0.06;
-        fireUnitShot(baseAim + spread, 0.44, false, bestTarget ?? undefined);
+        fireUnitShot(
+          baseAim + spread,
+          0.44,
+          false,
+          hasTarget ? scratchTarget.x : undefined,
+          hasTarget ? scratchTarget.y : undefined
+        );
         u.burstRemaining = Math.max(0, (u.burstRemaining ?? 1) - 1);
         u.burstShotTimer = u.burstRemaining > 0 ? 0.08 : 0;
       }
@@ -3363,10 +3751,10 @@ export function stepSimulation(
 
     if (u.windupTimer > 0) {
       u.windupTimer -= dt;
-      if (u.windupTimer <= 0 && bestTarget) {
-        const aimAngle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+      if (u.windupTimer <= 0 && hasTarget) {
+        const aimAngle = Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x);
         const burstMode = isBurstRifleUnit(u.kind);
-        fireUnitShot(aimAngle, burstMode ? 0.44 : 1, true, bestTarget);
+        fireUnitShot(aimAngle, burstMode ? 0.44 : 1, true, scratchTarget.x, scratchTarget.y);
         u.fireCooldown = u.fireRate;
         if (burstMode) {
           u.burstRemaining = 2;
@@ -3374,22 +3762,21 @@ export function stepSimulation(
           u.burstAimAngle = aimAngle;
         }
       }
-    } else if (bestTarget && bestDist <= u.range + bestTarget.radius) {
+    } else if (hasTarget && bestDist <= u.range + scratchTarget.radius) {
       if (u.kind === 'tank') {
-        u.turretAngle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+        u.turretAngle = Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x);
       } else {
-        u.angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+        u.angle = Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x);
       }
       u.vx *= 0.7;
       u.vy *= 0.7;
       if (u.fireCooldown <= 0) {
         u.windupTimer = u.windupDuration;
-        u.pendingTargetId = bestTarget.id;
+        u.pendingTargetId = scratchTarget.id;
       }
-    } else if (u.faction !== 'player' && bestTarget && bestDist < aggroRadius) {
-      // AI search/patrol squads immediately turn to engage spotted nearby hostiles
+    } else if (u.faction !== 'player' && hasTarget && bestDist < aggroRadius) {
       u.hasMoveOrder = false;
-      const angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+      const angle = Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x);
       u.angle = angle;
       const roadBoost = hasRoads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.16 : 1;
       const moveSpeed = u.speed * 0.9 * roadBoost;
@@ -3415,8 +3802,8 @@ export function stepSimulation(
         u.vy = 0;
         u.hasMoveOrder = false;
       }
-    } else if (bestTarget && bestDist < aggroRadius) {
-      const angle = Math.atan2(bestTarget.y - u.y, bestTarget.x - u.x);
+    } else if (hasTarget && bestDist < aggroRadius) {
+      const angle = Math.atan2(scratchTarget.y - u.y, scratchTarget.x - u.x);
       u.angle = angle;
       const roadBoost = hasRoads && isPointNearRoad(state.roads, u.x, u.y, 6) ? 1.15 : 1;
       const moveSpeed = u.speed * 0.85 * roadBoost;
@@ -3426,12 +3813,10 @@ export function stepSimulation(
       u.y += u.vy * dt;
     }
 
-    // Check arrival at an allied barracks for unit reinforcement transfer
+    // Check arrival at an allied barracks for unit reinforcement transfer (O(1) via building map)
     if (u.transferTargetBuildingId) {
-      const tb = state.buildings.find(
-        (b) => b.id === u.transferTargetBuildingId && b.hp > 0 && b.kind === 'barracks'
-      );
-      if (!tb || areFactionsHostile(state, u.faction, tb.faction)) {
+      const tb = scratchBuildingById.get(u.transferTargetBuildingId);
+      if (!tb || tb.kind !== 'barracks' || isHostileIndexed(u.faction, tb.faction)) {
         u.transferTargetBuildingId = null;
         u.transferTargetFaction = null;
       } else if (Math.hypot(u.x - tb.x, u.y - tb.y) <= tb.width * 0.6 + 32) {
@@ -3450,33 +3835,40 @@ export function stepSimulation(
       }
     }
 
-    // Living 3D Walls physically block non-friendly ground units (respecting rotated wall segments)
-    for (const w of livingWalls) {
-      if (w.faction === u.faction) continue;
-      const dxW = u.x - w.x;
-      const dyW = u.y - w.y;
-      const boundW = w.width * 0.5 + u.radius + 16;
-      if (Math.abs(dxW) > boundW || Math.abs(dyW) > boundW) continue;
-      const wAng = w.angle ?? 0;
-      const cosA = wAng ? Math.cos(-wAng) : 1;
-      const sinA = wAng ? Math.sin(-wAng) : 0;
-      const lx = dxW * cosA - dyW * sinA;
-      const ly = dxW * sinA + dyW * cosA;
-      const halfW = w.width * 0.5 + u.radius;
-      const halfH = (Math.abs(wAng) > 0.001 ? 14 : w.height * 0.5) + u.radius;
-      if (Math.abs(lx) < halfW && Math.abs(ly) < halfH) {
-        const penX = halfW - Math.abs(lx);
-        const penY = halfH - Math.abs(ly);
-        const pushLx = penX < penY ? (lx >= 0 ? 1 : -1) * penX : 0;
-        const pushLy = penX < penY ? 0 : (ly >= 0 ? 1 : -1) * penY;
-        const invCos = wAng ? Math.cos(wAng) : 1;
-        const invSin = wAng ? Math.sin(wAng) : 0;
-        u.x += pushLx * invCos - pushLy * invSin;
-        u.y += pushLx * invSin + pushLy * invCos;
+    // SpatialGrid 3D Wall physical blocking
+    if (scratchLivingWalls.length > 0) {
+      const wHits = wallGrid.queryRadius(u.x, u.y, u.radius + 46);
+      for (let j = 0; j < wHits; j++) {
+        const w = scratchLivingWalls[wallBuf[j]];
+        if (w.faction === u.faction) continue;
+        const dxW = u.x - w.x;
+        const dyW = u.y - w.y;
+        const boundW = w.width * 0.5 + u.radius + 16;
+        if (Math.abs(dxW) > boundW || Math.abs(dyW) > boundW) continue;
+        const wAng = w.angle ?? 0;
+        const cosA = wAng ? Math.cos(-wAng) : 1;
+        const sinA = wAng ? Math.sin(-wAng) : 0;
+        const lx = dxW * cosA - dyW * sinA;
+        const ly = dxW * sinA + dyW * cosA;
+        const halfW = w.width * 0.5 + u.radius;
+        const halfH = (Math.abs(wAng) > 0.001 ? 14 : w.height * 0.5) + u.radius;
+        if (Math.abs(lx) < halfW && Math.abs(ly) < halfH) {
+          const penX = halfW - Math.abs(lx);
+          const penY = halfH - Math.abs(ly);
+          const pushLx = penX < penY ? (lx >= 0 ? 1 : -1) * penX : 0;
+          const pushLy = penX < penY ? 0 : (ly >= 0 ? 1 : -1) * penY;
+          const invCos = wAng ? Math.cos(wAng) : 1;
+          const invSin = wAng ? Math.sin(wAng) : 0;
+          u.x += pushLx * invCos - pushLy * invSin;
+          u.y += pushLx * invSin + pushLy * invCos;
+        }
       }
     }
 
-    for (const other of livingUnits) {
+    // SpatialGrid local separation (only checks nearby cells instead of all livingUnits)
+    const sepHits = unitGrid.queryRadius(u.x, u.y, u.radius + 36);
+    for (let j = 0; j < sepHits; j++) {
+      const other = scratchLivingUnits[unitBuf[j]];
       if (other.id === u.id) continue;
       const dx = u.x - other.x;
       const dy = u.y - other.y;
@@ -3503,8 +3895,9 @@ export function stepSimulation(
     u.koMaxTimer = koDuration;
     u.vx = 0;
     u.vy = 0;
+    u.pendingTargetId = null;
+    u.cachedTargetId = null;
 
-    // Combat kills never mint in-game dollars (dollars only come from Market resource sales)
     if (attackerFaction === 'player' && u.faction !== 'player') {
       state.stats.enemyUnitsDefeated += 1;
     }
@@ -3517,41 +3910,53 @@ export function stepSimulation(
     }
   };
 
-  // 7. Projectile Ballistics & Impacts (respects Diplomacy Pacts, Trench Cover & 3D Wall Tank-Only Rules)
-  const survivingProjectiles: Projectile[] = [];
-  for (const p of state.projectiles) {
+  // 7. Projectile Ballistics & Impacts via SpatialGrid + in-place compaction & pool recycling
+  const trenchBuf = trenchGrid.getResultBuffer();
+  let projWrite = 0;
+  for (let pi = 0; pi < state.projectiles.length; pi++) {
+    const p = state.projectiles[pi];
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.ttl -= dt;
-    if (p.ttl <= 0) continue;
+    if (p.ttl <= 0) {
+      releaseProjectile(p);
+      continue;
+    }
 
     let hit = false;
-    for (const u of livingUnits) {
-      if (u.hp <= 0 || !isHostileFast(p.faction, u.faction)) continue;
+    const uHits = unitGrid.queryRadius(p.x, p.y, p.radius + 36);
+    for (let j = 0; j < uHits; j++) {
+      const u = scratchLivingUnits[unitBuf[j]];
+      if (u.hp <= 0 || !isHostileIndexed(p.faction, u.faction)) continue;
       const hitRad = u.radius + p.radius + 4;
       const dx = u.x - p.x;
       const dy = u.y - p.y;
       if (Math.abs(dx) > hitRad || Math.abs(dy) > hitRad) continue;
       if (dx * dx + dy * dy <= hitRad * hitRad) {
-        const inTrenchCover =
-          activeTrenches.length > 0 &&
-          activeTrenches.some(
-            (tr) =>
-              !isHostileFast(u.faction, tr.faction) &&
-              Math.abs(tr.x - u.x) <= 76 &&
-              Math.abs(tr.y - u.y) <= 76 &&
-              (tr.x - u.x) * (tr.x - u.x) + (tr.y - u.y) * (tr.y - u.y) <= 76 * 76
-          );
+        let inTrenchCover = false;
+        if (scratchActiveTrenches.length > 0) {
+          const tHits = trenchGrid.queryRadius(u.x, u.y, 76);
+          for (let k = 0; k < tHits; k++) {
+            const tr = scratchActiveTrenches[trenchBuf[k]];
+            if (isHostileIndexed(u.faction, tr.faction)) continue;
+            const tdx = tr.x - u.x;
+            const tdy = tr.y - u.y;
+            if (tdx * tdx + tdy * tdy <= 76 * 76) {
+              inTrenchCover = true;
+              break;
+            }
+          }
+        }
         const trenchScale = inTrenchCover ? 0.65 : 1;
 
         const appliedDamage =
           p.kind === 'shell'
             ? u.kind === 'tank'
               ? Math.round(p.damage * trenchScale)
-              : Math.max(u.hp + 10, p.damage) // 1 tank shell always destroys infantry & bomber explosively
+              : Math.max(u.hp + 10, p.damage)
             : p.kind === 'bomb'
               ? u.kind === 'tank'
-                ? Math.max(p.damage, Math.ceil(u.maxHp / 2) + 12) // Bomber destroys Tank in 2 shots (overcomes ration regen)
+                ? Math.max(p.damage, Math.ceil(u.maxHp / 2) + 12)
                 : Math.round(p.damage * trenchScale)
               : u.kind === 'tank'
                 ? Math.max(4, Math.round(p.damage * 0.42 * trenchScale))
@@ -3579,14 +3984,15 @@ export function stepSimulation(
           spawnBurst(particles, p.x, p.y, 14, '#DC2626');
           events.push({ type: 'explosion', x: p.x, y: p.y, heavy: p.kind === 'shell' });
 
-          // Explosive blast wave hits tightly clustered nearby hostiles
           const blastRadius = p.kind === 'shell' ? 42 : 34;
           const blastRadiusSq = blastRadius * blastRadius;
-          for (const splashTarget of livingUnits) {
+          const sHits = unitGrid.queryRadius(p.x, p.y, blastRadius + 24);
+          for (let k = 0; k < sHits; k++) {
+            const splashTarget = scratchLivingUnits[unitBuf[k]];
             if (
               splashTarget.id === u.id ||
               splashTarget.hp <= 0 ||
-              !isHostileFast(p.faction, splashTarget.faction)
+              !isHostileIndexed(p.faction, splashTarget.faction)
             ) {
               continue;
             }
@@ -3615,8 +4021,10 @@ export function stepSimulation(
     }
 
     if (!hit) {
-      for (const b of livingBuildings) {
-        if (b.hp <= 0 || !isHostileFast(p.faction, b.faction)) continue;
+      const bHits = buildingGrid.queryRadius(p.x, p.y, p.radius + 140);
+      for (let j = 0; j < bHits; j++) {
+        const b = scratchLivingBuildings[bldBuf[j]];
+        if (b.hp <= 0 || !isHostileIndexed(p.faction, b.faction)) continue;
         const dxB = p.x - b.x;
         const dyB = p.y - b.y;
         const maxBound = b.width * 0.5 + b.height * 0.5 + p.radius + 16;
@@ -3632,7 +4040,6 @@ export function stepSimulation(
             ? 15 + p.radius
             : b.height * 0.5 + p.radius;
         if (Math.abs(lpx) <= halfBW && Math.abs(lpy) <= halfBH) {
-          // 3D Walls are immune to infantry & bomber fire; ONLY tank shells (or missiles) damage that single wall segment
           if (b.kind === 'wall' && p.kind !== 'shell') {
             hit = true;
             spawnBurst(particles, p.x, p.y, 3, '#D1D5DB');
@@ -3642,11 +4049,11 @@ export function stepSimulation(
           let dmgToBuilding = p.damage;
           if (p.kind === 'shell') {
             if (b.kind === 'farm' || b.kind === 'house' || b.kind === 'planted_flag') {
-              dmgToBuilding = Math.max(p.damage, b.maxHp); // 1 tank shot destroys farm, house, or planted flag
+              dmgToBuilding = Math.max(p.damage, b.maxHp);
             } else if (b.kind === 'barracks') {
-              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 4)); // 4 tank shots destroy barracks
+              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 4));
             } else if (b.kind === 'castle') {
-              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 10)); // 10 tank shots destroy castle
+              dmgToBuilding = Math.max(p.damage, Math.ceil(b.maxHp / 10));
             } else if (b.kind === 'wall') {
               dmgToBuilding = Math.round(p.damage * 1.65);
             } else if (b.kind === 'apartment') {
@@ -3687,14 +4094,19 @@ export function stepSimulation(
       }
     }
 
-    if (!hit) survivingProjectiles.push(p);
+    if (!hit) {
+      state.projectiles[projWrite++] = p;
+    } else {
+      releaseProjectile(p);
+    }
   }
-  state.projectiles = survivingProjectiles;
+  state.projectiles.length = projWrite;
 
-  // 7b. Advance Tactical Missiles & Execute AoE Detonations
+  // 7b. Advance Tactical Missiles & Execute AoE Detonations (in-place compaction)
   if (!state.missiles) state.missiles = [];
-  const survivingMissiles: ActiveMissile[] = [];
-  for (const m of state.missiles) {
+  let mslWrite = 0;
+  for (let mi = 0; mi < state.missiles.length; mi++) {
+    const m = state.missiles[mi];
     m.x += m.vx * dt;
     m.y += m.vy * dt;
     const totalDist = Math.max(1, Math.hypot(m.targetX - m.startX, m.targetY - m.startY));
@@ -3708,8 +4120,10 @@ export function stepSimulation(
       spawnBurst(particles, m.targetX, m.targetY, 28, '#FEF08A');
       events.push({ type: 'explosion', x: m.targetX, y: m.targetY, heavy: true });
 
-      for (const u of state.units) {
-        if (u.isDead || !areFactionsHostile(state, m.faction, u.faction)) continue;
+      const muHits = unitGrid.queryRadius(m.targetX, m.targetY, m.blastRadius + 30);
+      for (let j = 0; j < muHits; j++) {
+        const u = scratchLivingUnits[unitBuf[j]];
+        if (u.isDead || !isHostileIndexed(m.faction, u.faction)) continue;
         const d = Math.hypot(u.x - m.targetX, u.y - m.targetY);
         if (d <= m.blastRadius) {
           const scale = Math.max(0.35, 1 - d / (m.blastRadius * 1.15));
@@ -3722,8 +4136,10 @@ export function stepSimulation(
         }
       }
 
-      for (const b of state.buildings) {
-        if (b.hp <= 0 || !areFactionsHostile(state, m.faction, b.faction)) continue;
+      const mbHits = buildingGrid.queryRadius(m.targetX, m.targetY, m.blastRadius + 150);
+      for (let j = 0; j < mbHits; j++) {
+        const b = scratchLivingBuildings[bldBuf[j]];
+        if (b.hp <= 0 || !isHostileIndexed(m.faction, b.faction)) continue;
         const d = Math.hypot(b.x - m.targetX, b.y - m.targetY);
         if (d <= m.blastRadius + b.width * 0.35) {
           const scale = Math.max(0.35, 1 - d / ((m.blastRadius + b.width * 0.35) * 1.15));
@@ -3743,74 +4159,140 @@ export function stepSimulation(
           }
         }
       }
-      for (const pm of state.placedMissiles ?? []) {
-        if (pm.hp <= 0 || !areFactionsHostile(state, m.faction, pm.faction)) continue;
-        const d = Math.hypot(pm.x - m.targetX, pm.y - m.targetY);
-        if (d <= m.blastRadius + pm.radius) {
-          pm.hp = 0;
-          spawnBurst(particles, pm.x, pm.y, 18, '#EA580C');
+      if (state.placedMissiles) {
+        for (let j = 0; j < state.placedMissiles.length; j++) {
+          const pm = state.placedMissiles[j];
+          if (pm.hp <= 0 || !isHostileIndexed(m.faction, pm.faction)) continue;
+          const d = Math.hypot(pm.x - m.targetX, pm.y - m.targetY);
+          if (d <= m.blastRadius + pm.radius) {
+            pm.hp = 0;
+            spawnBurst(particles, pm.x, pm.y, 18, '#EA580C');
+          }
         }
       }
     } else {
-      survivingMissiles.push(m);
+      state.missiles[mslWrite++] = m;
     }
   }
-  state.missiles = survivingMissiles;
+  state.missiles.length = mslWrite;
 
-  // Cleanup defeated factions: only when ALL castles of a faction reach hp <= 0 do its remaining structures vanish!
-  const fallenFactions = new Set<Faction>();
-  for (const b of state.buildings) {
-    if (b.kind === 'castle' && b.hp <= 0) {
-      const hasStandingCastle = state.buildings.some(
-        (other) => other.faction === b.faction && other.kind === 'castle' && other.hp > 0
-      );
-      if (!hasStandingCastle) {
-        fallenFactions.add(b.faction);
-      }
+  // Cleanup defeated factions: only when ALL castles of a faction reach hp <= 0 do its remaining structures vanish
+  scratchLivingCastleFactions.clear();
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.kind === 'castle' && b.hp > 0) {
+      scratchLivingCastleFactions.add(b.faction);
     }
   }
-  if (fallenFactions.size > 0) {
-    for (const b of state.buildings) {
-      if (fallenFactions.has(b.faction) && b.hp > 0) {
+  scratchFallenFactions.clear();
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.kind === 'castle' && b.hp <= 0 && !scratchLivingCastleFactions.has(b.faction)) {
+      scratchFallenFactions.add(b.faction);
+    }
+  }
+  if (scratchFallenFactions.size > 0) {
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      if (scratchFallenFactions.has(b.faction) && b.hp > 0) {
         b.hp = 0;
         spawnBurst(particles, b.x, b.y, 12, '#552200');
       }
     }
-    state.pacts = state.pacts.filter(
-      (p) => !fallenFactions.has(p.factionA) && !fallenFactions.has(p.factionB)
-    );
-    state.trainingQueue = state.trainingQueue.filter((q) => !fallenFactions.has(q.faction));
-    state.placedMissiles = (state.placedMissiles ?? []).filter(
-      (pm) => !fallenFactions.has(pm.faction)
-    );
-  }
-
-  state.placedMissiles = (state.placedMissiles ?? []).filter((pm) => pm.hp > 0);
-  if (
-    state.selectedMissileId &&
-    !state.placedMissiles.some((pm) => pm.id === state.selectedMissileId && pm.hp > 0)
-  ) {
-    state.selectedMissileId = null;
-  }
-
-  state.units = state.units.filter((u) => !u.isDead || u.koTimer > 0);
-  if (state.selectedUnitIds.length > 0) {
-    const aliveIds = new Set<string>();
-    for (const u of state.units) {
-      if (!u.isDead) aliveIds.add(u.id);
+    let pw = 0;
+    for (let i = 0; i < state.pacts.length; i++) {
+      const p = state.pacts[i];
+      if (!scratchFallenFactions.has(p.factionA) && !scratchFallenFactions.has(p.factionB)) {
+        state.pacts[pw++] = p;
+      }
     }
-    state.selectedUnitIds = state.selectedUnitIds.filter((id) => aliveIds.has(id));
+    state.pacts.length = pw;
+
+    let qw = 0;
+    for (let i = 0; i < state.trainingQueue.length; i++) {
+      const q = state.trainingQueue[i];
+      if (!scratchFallenFactions.has(q.faction)) {
+        state.trainingQueue[qw++] = q;
+      }
+    }
+    state.trainingQueue.length = qw;
+
+    if (state.placedMissiles) {
+      let pmw = 0;
+      for (let i = 0; i < state.placedMissiles.length; i++) {
+        const pm = state.placedMissiles[i];
+        if (!scratchFallenFactions.has(pm.faction)) {
+          state.placedMissiles[pmw++] = pm;
+        }
+      }
+      state.placedMissiles.length = pmw;
+    }
   }
-  // Destroyed castles & buildings vanish completely from the map!
-  state.buildings = state.buildings.filter((b) => b.hp > 0);
 
-  const livingCastles = state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0);
-  const livingCastleFactions = new Set(livingCastles.map((b) => b.faction));
+  if (state.placedMissiles) {
+    let pmw = 0;
+    let selectedStillValid = false;
+    for (let i = 0; i < state.placedMissiles.length; i++) {
+      const pm = state.placedMissiles[i];
+      if (pm.hp > 0) {
+        state.placedMissiles[pmw++] = pm;
+        if (state.selectedMissileId === pm.id) selectedStillValid = true;
+      }
+    }
+    state.placedMissiles.length = pmw;
+    if (state.selectedMissileId && !selectedStillValid) {
+      state.selectedMissileId = null;
+    }
+  }
 
-  // If only 2 (or fewer) survivors remain in the match, all remaining pacts/alliances
-  // are completely dissolved and no new contracts can be signed until 1 winner remains.
-  if (livingCastleFactions.size <= 2 && state.pacts.length > 0) {
-    state.pacts = [];
+  // Immediate in-place compaction & cleanup of finished dead units (zero dead array leaks)
+  scratchAliveUnitIds.clear();
+  let uWrite = 0;
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (!u.isDead || u.koTimer > 0) {
+      state.units[uWrite++] = u;
+      if (!u.isDead) scratchAliveUnitIds.add(u.id);
+    } else {
+      u.pendingTargetId = null;
+      u.cachedTargetId = null;
+    }
+  }
+  state.units.length = uWrite;
+
+  if (state.selectedUnitIds.length > 0) {
+    let sw = 0;
+    for (let i = 0; i < state.selectedUnitIds.length; i++) {
+      const id = state.selectedUnitIds[i];
+      if (scratchAliveUnitIds.has(id)) {
+        state.selectedUnitIds[sw++] = id;
+      }
+    }
+    state.selectedUnitIds.length = sw;
+  }
+
+  // In-place compaction of destroyed buildings & castles
+  let bWrite = 0;
+  let playerCastleHpSum = 0;
+  let playerCastlesAlive = 0;
+  scratchLivingCastleFactions.clear();
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp > 0) {
+      state.buildings[bWrite++] = b;
+      if (b.kind === 'castle') {
+        scratchLivingCastleFactions.add(b.faction);
+        if (b.faction === 'player') {
+          playerCastlesAlive += 1;
+          playerCastleHpSum += Math.round(b.hp);
+        }
+      }
+    }
+  }
+  state.buildings.length = bWrite;
+
+  if (scratchLivingCastleFactions.size <= 2 && state.pacts.length > 0) {
+    state.pacts.length = 0;
     state.lastEventMessage =
       'تنها ۲ فرمانده در میدان باقی مانده‌اند! تمام پیمان‌ها به‌طور کامل فسخ شد و امکان عقد قرارداد جدید وجود ندارد.';
     state.lastEventCounter += 1;
@@ -3818,8 +4300,7 @@ export function stepSimulation(
 
   // 8. Check Win / Loss Conditions
   const myFaction: Faction = 'player';
-  const myCastles = livingCastles.filter((b) => b.faction === myFaction);
-  state.stats.playerCastleHp = myCastles.reduce((sum, c) => sum + Math.round(c.hp), 0);
+  state.stats.playerCastleHp = playerCastleHpSum;
   state.stats.enemyCastles = buildEnemyCastleStatuses(
     state.buildings,
     state.activeEnemyFactions,
@@ -3827,7 +4308,11 @@ export function stepSimulation(
     state.aiDoctrines,
     state.factionNames
   );
-  state.stats.enemyCastlesAlive = state.stats.enemyCastles.filter((c) => c.hp > 0).length;
+  let aliveEnemyCastles = 0;
+  for (let i = 0; i < state.stats.enemyCastles.length; i++) {
+    if (state.stats.enemyCastles[i].hp > 0) aliveEnemyCastles += 1;
+  }
+  state.stats.enemyCastlesAlive = aliveEnemyCastles;
 
   if (state.stats.playerCastleHp <= 0) {
     state.phase = 'gameover';
@@ -3838,11 +4323,11 @@ export function stepSimulation(
       x: layout.castleX,
       y: layout.castleY,
     });
-  } else if (livingCastleFactions.size <= 1) {
+  } else if (scratchLivingCastleFactions.size <= 1) {
     state.phase = 'gameover';
-    state.outcome = myCastles.length > 0 ? 'victory' : 'defeat';
+    state.outcome = playerCastlesAlive > 0 ? 'victory' : 'defeat';
     events.push({
-      type: myCastles.length > 0 ? 'victory' : 'defeat',
+      type: playerCastlesAlive > 0 ? 'victory' : 'defeat',
       x: state.worldWidth * 0.5,
       y: state.worldHeight * 0.5,
     });

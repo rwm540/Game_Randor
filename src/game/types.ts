@@ -243,6 +243,9 @@ export interface Unit {
   koTimer: number; // >0 means playing KO fade/topple/shatter/separation before removal
   koMaxTimer?: number;
   isDead: boolean;
+  aiScanCooldown?: number;
+  cachedTargetId?: string | null;
+  cachedTargetIsBuilding?: boolean;
 }
 
 export interface TacticalArc {
@@ -401,6 +404,7 @@ export interface RtsMatchState {
   aiDiscoveredFactions?: Record<EnemyFaction, Faction[]>;
   aiSearchSectors?: Record<EnemyFaction, number>;
   aiBuildPlans?: Record<EnemyFaction, AiBuildPlan>;
+  autoTradeTimer?: number;
   stats: MatchStats;
   nextIdCounter: number;
   lastEventMessage: string;

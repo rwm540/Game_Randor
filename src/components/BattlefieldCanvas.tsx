@@ -31,6 +31,8 @@ import { CrestAtlas, SpriteAtlas, SpriteKey } from '../game/sprites';
 import { BIOME_PALETTES } from '../game/terrain';
 import { gameAudio } from '../game/audio';
 import { isWorldPointInCameraAudioZone } from '../game/audioCatalog';
+import { Ticker } from 'pixi.js';
+import { ExplosionWave, PixiBattlefieldLayer } from '../game/pixiUnitRenderer';
 import {
   ActiveMissile,
   AutoTradeRule,
@@ -54,7 +56,6 @@ import {
   TensionPhase,
   TrainingOrder,
   TreeProp,
-  Unit,
   UnitKind,
 } from '../game/types';
 
@@ -138,13 +139,54 @@ const PARTICLE_POOL_SIZE = 320;
 const POPUP_POOL_SIZE = 44;
 const EXPLOSION_POOL_SIZE = 28;
 
-interface ExplosionWave {
-  active: boolean;
-  x: number;
-  y: number;
-  life: number;
-  maxLife: number;
-  maxRadius: number;
+// Reusable scratch buffers for zero-allocation per-frame rendering & snapshots
+const scratchOwnBarracksIds: string[] = [];
+const scratchVisibleBuildings: Building[] = [];
+const scratchBarracksOrdersMap = new Map<string, TrainingOrder[]>();
+const scratchTrainingOrderPool: TrainingOrder[][] = [];
+const scratchEdgePts = new Float64Array(4);
+const scratchLivingCastleFactions = new Set<Faction>();
+
+interface FortSpan {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  ang: number;
+  len: number;
+  alpha: number;
+  kind: 'trench' | 'wall';
+}
+const scratchActiveForts: Building[] = [];
+const scratchFortById = new Map<string, Building>();
+const scratchHasChild = new Set<string>();
+const scratchTrenchSpans: FortSpan[] = [];
+const scratchWallSpans: FortSpan[] = [];
+const scratchFortSpanPool: FortSpan[] = [];
+
+function acquireFortSpan(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  ang: number,
+  len: number,
+  alpha: number,
+  kind: 'trench' | 'wall'
+): FortSpan {
+  const s = scratchFortSpanPool.pop();
+  if (s) {
+    s.x1 = x1;
+    s.y1 = y1;
+    s.x2 = x2;
+    s.y2 = y2;
+    s.ang = ang;
+    s.len = len;
+    s.alpha = alpha;
+    s.kind = kind;
+    return s;
+  }
+  return { x1, y1, x2, y2, ang, len, alpha, kind };
 }
 
 function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: number) {
@@ -163,59 +205,95 @@ function getMinimapRect(viewW: number, viewH: number, worldW: number, worldH: nu
 export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
   const myFaction: Faction = 'player';
   const pLayout = getFactionLayout(state, myFaction);
-  const myCastles = state.buildings.filter(
-    (b) => b.faction === myFaction && b.kind === 'castle' && b.hp > 0
-  );
-  const pCastle = myCastles[0];
-  const totalPlayerCastleHp = myCastles.reduce((sum, c) => sum + c.hp, 0);
-  const totalPlayerCastleMaxHp = myCastles.reduce((sum, c) => sum + c.maxHp, 0);
-  const selBuilding = state.buildings.find((b) => b.id === state.selectedBuildingId && b.hp > 0);
-  const selectedFlagBearers = state.units.filter(
-    (u) =>
-      state.selectedUnitIds.includes(u.id) &&
-      u.faction === myFaction &&
-      !u.isDead &&
-      u.kind === 'flag_bearer'
-  );
-  const ownBarracks = state.buildings.filter(
-    (b) => b.faction === myFaction && b.kind === 'barracks' && b.hp > 0
-  );
-  const selectedBarracksPos = ownBarracks.findIndex((b) => b.id === state.selectedBuildingId);
-  const selectedBarracksQueueCount =
-    selectedBarracksPos >= 0
-      ? state.trainingQueue.filter((q) => q.barracksId === ownBarracks[selectedBarracksPos].id).length
-      : 0;
-  const alliedBarracks = state.buildings
-    .filter(
-      (b) =>
-        b.kind === 'barracks' &&
-        b.hp > 0 &&
-        b.faction !== myFaction &&
-        !areFactionsHostile(state, myFaction, b.faction)
-    )
-    .map((b) => ({
-      id: b.id,
-      faction: b.faction,
-      name: b.name || BUILDING_BLUEPRINTS.barracks.labelFa,
-      ownerLabel: state.factionNames?.[b.faction] || FACTION_META[b.faction].labelFa,
-    }));
+
+  let pCastle: Building | undefined;
+  let totalPlayerCastleHp = 0;
+  let totalPlayerCastleMaxHp = 0;
+  let selBuilding: Building | undefined;
+  let selectedBarracksIndex: number | null = null;
+  let selectedBarracksId: string | null = null;
+  let totalOwnBarracks = 0;
+  const alliedBarracks: Array<{ id: string; faction: Faction; name: string; ownerLabel: string }> = [];
+  scratchLivingCastleFactions.clear();
+
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if (b.hp <= 0) continue;
+    if (b.id === state.selectedBuildingId) {
+      selBuilding = b;
+    }
+    if (b.kind === 'castle') {
+      scratchLivingCastleFactions.add(b.faction);
+      if (b.faction === myFaction) {
+        if (!pCastle) pCastle = b;
+        totalPlayerCastleHp += b.hp;
+        totalPlayerCastleMaxHp += b.maxHp;
+      }
+    } else if (b.kind === 'barracks') {
+      if (b.faction === myFaction) {
+        totalOwnBarracks++;
+        if (b.id === state.selectedBuildingId) {
+          selectedBarracksIndex = totalOwnBarracks;
+          selectedBarracksId = b.id;
+        }
+      } else if (!areFactionsHostile(state, myFaction, b.faction)) {
+        alliedBarracks.push({
+          id: b.id,
+          faction: b.faction,
+          name: b.name || BUILDING_BLUEPRINTS.barracks.labelFa,
+          ownerLabel: state.factionNames?.[b.faction] || FACTION_META[b.faction].labelFa,
+        });
+      }
+    }
+  }
+
+  let firstSelectedFlagBearerId: string | null = null;
+  let selectedFlagBearerCount = 0;
+  if (state.selectedUnitIds.length > 0) {
+    const selSet = new Set(state.selectedUnitIds);
+    for (let i = 0; i < state.units.length; i++) {
+      const u = state.units[i];
+      if (!u.isDead && u.faction === myFaction && u.kind === 'flag_bearer' && selSet.has(u.id)) {
+        if (!firstSelectedFlagBearerId) firstSelectedFlagBearerId = u.id;
+        selectedFlagBearerCount++;
+      }
+    }
+  }
+
+  let selectedBarracksQueueCount = 0;
+  let queueCount = 0;
+  for (let i = 0; i < state.trainingQueue.length; i++) {
+    const q = state.trainingQueue[i];
+    if (q.faction === myFaction) queueCount++;
+    if (selectedBarracksId && q.barracksId === selectedBarracksId) {
+      selectedBarracksQueueCount++;
+    }
+  }
+
   const pRes = state.factionResources[myFaction] ?? { water: 0, wheat: 0, wood: 0, stone: 0 };
   const wf = computeFactionWorkforceStats(state.buildings, state.units, state.trainingQueue, myFaction);
-  const selectedPad = state.selectedMissileId
-    ? (state.placedMissiles ?? []).find(
-        (pm) => pm.id === state.selectedMissileId && pm.faction === myFaction && pm.hp > 0
-      )
-    : undefined;
-  const placedMissileCount = (state.placedMissiles ?? []).filter(
-    (pm) => pm.faction === myFaction && pm.hp > 0
-  ).length;
+
+  let selectedPad: PlacedMissile | undefined;
+  let placedMissileCount = 0;
+  const placedMissiles = state.placedMissiles ?? [];
+  for (let i = 0; i < placedMissiles.length; i++) {
+    const pm = placedMissiles[i];
+    if (pm.hp <= 0 || pm.faction !== myFaction) continue;
+    placedMissileCount++;
+    if (state.selectedMissileId && pm.id === state.selectedMissileId) {
+      selectedPad = pm;
+    }
+  }
+
   const autoTradeRules = (state.factionAutoTradeRules?.[myFaction] ?? []).map((r) => ({ ...r }));
   let enemyAutoTradeActiveCount = 0;
-  for (const ef of state.activeEnemyFactions) {
-    const alive = state.buildings.some((b) => b.faction === ef && b.kind === 'castle' && b.hp > 0);
-    if (!alive) continue;
+  for (let i = 0; i < state.activeEnemyFactions.length; i++) {
+    const ef = state.activeEnemyFactions[i];
+    if (!scratchLivingCastleFactions.has(ef)) continue;
     const efRules = state.factionAutoTradeRules?.[ef] ?? [];
-    enemyAutoTradeActiveCount += efRules.filter((r) => r.enabled).length;
+    for (let j = 0; j < efRules.length; j++) {
+      if (efRules[j].enabled) enemyAutoTradeActiveCount++;
+    }
   }
   if (cachedTerritoryAreas.size === 0 || cachedTerritorySeed !== state.terrainSeed) {
     getTerritoryContours(state);
@@ -244,8 +322,8 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     workforceEffPct: Math.round(wf.workforceEfficiency * 100),
     rationPct: Math.round((state.factionRationEfficiency[myFaction] ?? 1) * 100),
     selectedUnitCount: state.selectedUnitIds.length,
-    selectedFlagBearerId: selectedFlagBearers[0]?.id ?? null,
-    selectedFlagBearerCount: selectedFlagBearers.length,
+    selectedFlagBearerId: firstSelectedFlagBearerId,
+    selectedFlagBearerCount,
     selectedBuildingId: selBuilding ? selBuilding.id : null,
     selectedBuildingKind: selBuilding ? selBuilding.kind : null,
     selectedBuildingName: selBuilding
@@ -254,8 +332,8 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     selectedBuildingIsDemolishable: Boolean(
       selBuilding && selBuilding.faction === myFaction && selBuilding.kind !== 'castle'
     ),
-    selectedBarracksIndex: selectedBarracksPos >= 0 ? selectedBarracksPos + 1 : null,
-    totalOwnBarracks: ownBarracks.length,
+    selectedBarracksIndex,
+    totalOwnBarracks,
     selectedBarracksQueueCount,
     activeBuildMode: state.activeBuildMode,
     activeMissileKind: state.activeMissileKind ?? null,
@@ -266,15 +344,13 @@ export function buildHudSnapshot(state: RtsMatchState): HudSnapshot {
     castleY: pCastle?.y ?? pLayout.castleY,
     alliedBarracks,
     deployBatchSize: state.deployBatchSize,
-    queueCount: state.trainingQueue.filter((q) => q.faction === myFaction).length,
+    queueCount,
     playerCastleHp: Math.round(totalPlayerCastleHp),
     playerCastleMaxHp:
       totalPlayerCastleMaxHp > 0 ? totalPlayerCastleMaxHp : BUILDING_BLUEPRINTS.castle.maxHp,
     enemyCount: state.stats.enemyCount,
     enemyCastlesAlive: state.stats.enemyCastlesAlive,
-    livingCastlesCount: new Set(
-      state.buildings.filter((b) => b.kind === 'castle' && b.hp > 0).map((b) => b.faction)
-    ).size,
+    livingCastlesCount: scratchLivingCastleFactions.size,
     enemyCastles: state.stats.enemyCastles,
     pacts: state.pacts ?? [],
     diplomacyTerms: state.diplomacyTerms,
@@ -328,6 +404,7 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const touchToolRef = useRef<'command' | 'pan'>(touchTool);
   touchToolRef.current = touchTool;
   const langRef = useRef<LanguageCode>(lang);
@@ -350,11 +427,15 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
   useEffect(() => {
     const canvas = canvasRef.current;
+    const overlayCanvas = overlayCanvasRef.current;
     const container = containerRef.current;
-    if (!canvas || !container) return;
+    if (!canvas || !overlayCanvas || !container) return;
 
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const overlayCtx = overlayCanvas.getContext('2d');
+    if (!ctx || !overlayCtx) return;
+
+    const pixiLayer = new PixiBattlefieldLayer();
 
     const particles: Particle[] = Array.from({ length: PARTICLE_POOL_SIZE }, () => ({
       active: false,
@@ -444,6 +525,14 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       canvas.style.width = `${viewW}px`;
       canvas.style.height = `${viewH}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      overlayCanvas.width = Math.round(viewW * dpr);
+      overlayCanvas.height = Math.round(viewH * dpr);
+      overlayCanvas.style.width = `${viewW}px`;
+      overlayCanvas.style.height = `${viewH}px`;
+      overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      pixiLayer.resize(viewW, viewH);
 
       const world = matchRef.current;
       const fitZoom = Math.max(
@@ -1287,13 +1376,13 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
     let rafId = 0;
     let timeoutId: number | null = null;
     let disposed = false;
+    let usingPixiTicker = false;
 
-    const loop = (now: number) => {
+    const tickFrame = (now: number) => {
       if (disposed) return;
-      const frameStart = performance.now();
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
-      const dt = Math.min(rawDt, 0.05);
+      const dt = Math.min(Math.max(0, rawDt), 0.05);
       const state = matchRef.current;
 
       const panSpeed = 760 / Math.max(0.25, cameraRef.current.zoom);
@@ -1322,7 +1411,8 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
 
       if (state.phase === 'playing') {
         const { events } = stepSimulation(state, dt, particles);
-        for (const ev of events) {
+        for (let i = 0; i < events.length; i++) {
+          const ev = events[i];
           const audible = inAudioZone(ev.x, ev.y);
           if (ev.type === 'rifle') {
             if (audible) gameAudio.playRifle(ev.unitKind);
@@ -1402,7 +1492,11 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         }
       }
 
-      renderScene(
+      const shakeAmt = state.cameraShake * state.cameraShake * 9;
+      const shakeX = shakeAmt > 0.1 ? (Math.random() - 0.5) * shakeAmt : 0;
+      const shakeY = shakeAmt > 0.1 ? (Math.random() - 0.5) * shakeAmt : 0;
+
+      renderTerrainAndBuildings(
         ctx,
         viewW,
         viewH,
@@ -1410,30 +1504,129 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         spritesRef.current,
         crestsRef.current,
         cameraRef.current,
-        particles,
-        popups,
-        explosions,
+        shakeX,
+        shakeY,
         pointerState,
         langRef.current,
         now
       );
 
-      if (state.phase === 'playing' && !document.hidden) {
-        rafId = requestAnimationFrame(loop);
+      pixiLayer.syncAndRender(
+        viewW,
+        viewH,
+        state,
+        spritesRef.current,
+        crestsRef.current,
+        cameraRef.current,
+        shakeX,
+        shakeY,
+        particles,
+        explosions,
+        now
+      );
+
+      renderOverlayHud(
+        overlayCtx,
+        viewW,
+        viewH,
+        state,
+        cameraRef.current,
+        shakeX,
+        shakeY,
+        popups,
+        pointerState
+      );
+    };
+
+    const scheduleIdleOrActive = () => {
+      if (disposed) return;
+      const active = matchRef.current.phase === 'playing' && !document.hidden;
+      if (usingPixiTicker) {
+        if (active) {
+          if (timeoutId !== null) {
+            window.clearTimeout(timeoutId);
+            timeoutId = null;
+          }
+          if (!pixiLayer.app.ticker.started) {
+            lastTime = performance.now();
+            pixiLayer.app.ticker.start();
+          }
+        } else {
+          if (pixiLayer.app.ticker.started) {
+            pixiLayer.app.ticker.stop();
+          }
+          if (timeoutId === null) {
+            const idleYieldMs = document.hidden ? 250 : 120;
+            timeoutId = window.setTimeout(() => {
+              timeoutId = null;
+              if (disposed) return;
+              tickFrame(performance.now());
+              scheduleIdleOrActive();
+            }, idleYieldMs);
+          }
+        }
+        return;
+      }
+
+      if (active) {
+        rafId = requestAnimationFrame(rafLoop);
       } else {
         const idleYieldMs = document.hidden ? 250 : 120;
         timeoutId = window.setTimeout(() => {
-          if (!disposed) rafId = requestAnimationFrame(loop);
+          timeoutId = null;
+          if (!disposed) rafId = requestAnimationFrame(rafLoop);
         }, idleYieldMs);
       }
     };
 
-    rafId = requestAnimationFrame(loop);
+    const onPixiTick = (_ticker: Ticker) => {
+      if (disposed) return;
+      tickFrame(performance.now());
+      const active = matchRef.current.phase === 'playing' && !document.hidden;
+      if (!active) {
+        scheduleIdleOrActive();
+      }
+    };
+
+    const rafLoop = (now: number) => {
+      if (disposed || usingPixiTicker) return;
+      tickFrame(now);
+      scheduleIdleOrActive();
+    };
+
+    rafId = requestAnimationFrame(rafLoop);
+
+    const handleVisibilityResume = () => {
+      clearInputs();
+      scheduleIdleOrActive();
+    };
+    document.removeEventListener('visibilitychange', clearInputs);
+    document.addEventListener('visibilitychange', handleVisibilityResume);
+
+    // Watch phase transitions reactively so paused/title resumes Pixi ticker promptly on phase switch
+    const phasePollTimer = window.setInterval(() => {
+      if (!disposed) scheduleIdleOrActive();
+    }, 180);
+
+    pixiLayer.init(container, viewW, viewH).then((ok) => {
+      if (disposed || !ok) return;
+      usingPixiTicker = true;
+      cancelAnimationFrame(rafId);
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      pixiLayer.resize(viewW, viewH);
+      pixiLayer.app.ticker.add(onPixiTick);
+      tickFrame(performance.now());
+      scheduleIdleOrActive();
+    });
 
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
       if (timeoutId !== null) window.clearTimeout(timeoutId);
+      window.clearInterval(phasePollTimer);
       ro.disconnect();
       canvas.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mousemove', handleMouseMove);
@@ -1447,7 +1640,16 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', clearInputs);
-      document.removeEventListener('visibilitychange', clearInputs);
+      document.removeEventListener('visibilitychange', handleVisibilityResume);
+      if (usingPixiTicker) {
+        try {
+          pixiLayer.app.ticker.remove(onPixiTick);
+          pixiLayer.app.ticker.stop();
+        } catch {
+          // ignore cleanup edge case
+        }
+      }
+      pixiLayer.destroy();
     };
   }, [matchRef, spritesRef, crestsRef, cameraRef]);
 
@@ -1457,6 +1659,11 @@ export const BattlefieldCanvas: React.FC<BattlefieldCanvasProps> = ({
         ref={canvasRef}
         data-testid="battlefield-canvas"
         className="block w-full h-full cursor-crosshair touch-none select-none"
+      />
+      <canvas
+        ref={overlayCanvasRef}
+        data-testid="overlay-canvas"
+        className="pointer-events-none absolute inset-0 w-full h-full z-[2]"
       />
     </div>
   );
@@ -1673,21 +1880,31 @@ function getTerritoryContours(state: RtsMatchState, nowMs = typeof performance !
         const pairs = MARCHING_EDGES[mask];
         if (!pairs) continue;
 
-        const interpEdge = (edge: number): [number, number] => {
+        const writeEdge = (edge: number, outOffset: number) => {
           const interp = (va: number, vb: number) => {
             const denom = va - vb;
             return Math.abs(denom) < 1e-5 ? 0.5 : Math.max(0.05, Math.min(0.95, va / denom));
           };
-          if (edge === 0) return [x0 + (x1 - x0) * interp(v00, v10), y0];
-          if (edge === 1) return [x1, y0 + (y1 - y0) * interp(v10, v11)];
-          if (edge === 2) return [x0 + (x1 - x0) * interp(v01, v11), y1];
-          return [x0, y0 + (y1 - y0) * interp(v00, v01)];
+          if (edge === 0) {
+            scratchEdgePts[outOffset] = x0 + (x1 - x0) * interp(v00, v10);
+            scratchEdgePts[outOffset + 1] = y0;
+          } else if (edge === 1) {
+            scratchEdgePts[outOffset] = x1;
+            scratchEdgePts[outOffset + 1] = y0 + (y1 - y0) * interp(v10, v11);
+          } else if (edge === 2) {
+            scratchEdgePts[outOffset] = x0 + (x1 - x0) * interp(v01, v11);
+            scratchEdgePts[outOffset + 1] = y1;
+          } else {
+            scratchEdgePts[outOffset] = x0;
+            scratchEdgePts[outOffset + 1] = y0 + (y1 - y0) * interp(v00, v01);
+          }
         };
 
-        for (const [eA, eB] of pairs) {
-          const [ax, ay] = interpEdge(eA);
-          const [bx, by] = interpEdge(eB);
-          segs.push(ax, ay, bx, by);
+        for (let pi = 0; pi < pairs.length; pi++) {
+          const pair = pairs[pi];
+          writeEdge(pair[0], 0);
+          writeEdge(pair[1], 2);
+          segs.push(scratchEdgePts[0], scratchEdgePts[1], scratchEdgePts[2], scratchEdgePts[3]);
         }
       }
     }
@@ -1811,7 +2028,7 @@ function renderTree(ctx: CanvasRenderingContext2D, tree: TreeProp, now: number, 
   ctx.restore();
 }
 
-function renderScene(
+function renderTerrainAndBuildings(
   ctx: CanvasRenderingContext2D,
   viewW: number,
   viewH: number,
@@ -1819,15 +2036,9 @@ function renderScene(
   atlas: SpriteAtlas,
   crests: CrestAtlas,
   cam: { x: number; y: number; zoom: number },
-  particles: Particle[],
-  popups: FloatingPopup[],
-  explosions: ExplosionWave[],
+  shakeX: number,
+  shakeY: number,
   pointerState: {
-    isDraggingMarquee: boolean;
-    dragStartScreenX: number;
-    dragStartScreenY: number;
-    dragCurrentScreenX: number;
-    dragCurrentScreenY: number;
     hoverWorldX: number;
     hoverWorldY: number;
     targetReticleX: number;
@@ -1848,10 +2059,6 @@ function renderScene(
   ctx.fillRect(0, 0, viewW, viewH);
 
   ctx.save();
-  const shakeAmt = state.cameraShake * state.cameraShake * 9;
-  const shakeX = shakeAmt > 0.1 ? (Math.random() - 0.5) * shakeAmt : 0;
-  const shakeY = shakeAmt > 0.1 ? (Math.random() - 0.5) * shakeAmt : 0;
-
   ctx.translate(viewW * 0.5 + shakeX, viewH * 0.5 + shakeY);
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
@@ -2106,28 +2313,36 @@ function renderScene(
   renderFortificationLines(ctx, state, visLeft, visRight, visTop, visBottom);
 
   const dict = t(lang);
-  const ownBarracksIds: string[] = [];
-  const visibleBuildings: Building[] = [];
+  scratchOwnBarracksIds.length = 0;
+  scratchVisibleBuildings.length = 0;
   for (let i = 0; i < state.buildings.length; i++) {
     const b = state.buildings[i];
     if (b.hp <= 0) continue;
     if (b.kind === 'barracks' && b.faction === myFaction) {
-      ownBarracksIds.push(b.id);
+      scratchOwnBarracksIds.push(b.id);
     }
     if (b.x >= visLeft - 140 && b.x <= visRight + 140 && b.y >= visTop - 140 && b.y <= visBottom + 140) {
-      visibleBuildings.push(b);
+      scratchVisibleBuildings.push(b);
     }
   }
-  const barracksOrdersMap = new Map<string, TrainingOrder[]>();
+  for (const arr of scratchBarracksOrdersMap.values()) {
+    arr.length = 0;
+    scratchTrainingOrderPool.push(arr);
+  }
+  scratchBarracksOrdersMap.clear();
   for (let i = 0; i < state.trainingQueue.length; i++) {
     const q = state.trainingQueue[i];
     if (!q.barracksId) continue;
-    const arr = barracksOrdersMap.get(q.barracksId);
-    if (arr) arr.push(q);
-    else barracksOrdersMap.set(q.barracksId, [q]);
+    let arr = scratchBarracksOrdersMap.get(q.barracksId);
+    if (!arr) {
+      arr = scratchTrainingOrderPool.pop() ?? [];
+      scratchBarracksOrdersMap.set(q.barracksId, arr);
+    }
+    arr.push(q);
   }
-  visibleBuildings.sort((a, b) => a.y - b.y);
-  for (const b of visibleBuildings) {
+  scratchVisibleBuildings.sort((a, b) => a.y - b.y);
+  for (let bi = 0; bi < scratchVisibleBuildings.length; bi++) {
+    const b = scratchVisibleBuildings[bi];
     const crestId = state.factionCrests?.[b.faction] ?? 'crest5';
     const labelOverride =
       state.factionNames?.[b.faction] ||
@@ -2142,8 +2357,8 @@ function renderScene(
         : `${dict.statusPeace} ${Math.ceil(activePact.remainingSeconds)}s`
       : undefined;
     const barracksIndex =
-      b.kind === 'barracks' && b.faction === myFaction ? ownBarracksIds.indexOf(b.id) + 1 : undefined;
-    const barracksOrders = b.kind === 'barracks' ? barracksOrdersMap.get(b.id) : undefined;
+      b.kind === 'barracks' && b.faction === myFaction ? scratchOwnBarracksIds.indexOf(b.id) + 1 : undefined;
+    const barracksOrders = b.kind === 'barracks' ? scratchBarracksOrdersMap.get(b.id) : undefined;
     const activeOrder = barracksOrders?.[0];
     const unitLabelForBadge = activeOrder
       ? (() => {
@@ -2377,182 +2592,78 @@ function renderScene(
     }
   }
 
-  const selectedUnitSet = state.selectedUnitIds.length > 0 ? new Set(state.selectedUnitIds) : null;
-  const visibleUnits: Unit[] = [];
-  for (let i = 0; i < state.units.length; i++) {
-    const u = state.units[i];
-    if (u.x >= visLeft - 60 && u.x <= visRight + 60 && u.y >= visTop - 60 && u.y <= visBottom + 60) {
-      visibleUnits.push(u);
-    }
+  ctx.restore();
+}
+
+let prevOverlayHadExtra = false;
+let prevMinimapKey = '';
+
+function renderOverlayHud(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  state: RtsMatchState,
+  cam: { x: number; y: number; zoom: number },
+  shakeX: number,
+  shakeY: number,
+  popups: FloatingPopup[],
+  pointerState: {
+    isDraggingMarquee: boolean;
+    dragStartScreenX: number;
+    dragStartScreenY: number;
+    dragCurrentScreenX: number;
+    dragCurrentScreenY: number;
   }
-  visibleUnits.sort((a, b) => a.y - b.y);
-  for (const u of visibleUnits) {
-    const unitCrestId = state.factionCrests?.[u.faction] ?? 'crest5';
-    renderUnit(ctx, u, atlas, Boolean(selectedUnitSet?.has(u.id)), crests[unitCrestId], now);
-  }
-
-  for (const p of state.projectiles) {
-    if (p.x < visLeft - 40 || p.x > visRight + 40 || p.y < visTop - 40 || p.y > visBottom + 40) {
-      continue;
-    }
-    ctx.save();
-    const color = getFactionColor(p.faction);
-    if (p.kind === 'shell') {
-      const shellAngle = Math.atan2(p.vy, p.vx);
-      ctx.translate(p.x, p.y);
-      ctx.rotate(shellAngle);
-
-      // Fiery propellant streak behind shell (flat vector layers avoid per-projectile gradient allocation)
-      ctx.fillStyle = 'rgba(234, 88, 12, 0.72)';
-      ctx.beginPath();
-      ctx.moveTo(-26, 0);
-      ctx.lineTo(-5, -3.5);
-      ctx.lineTo(-5, 3.5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = 'rgba(254, 240, 138, 0.88)';
-      ctx.beginPath();
-      ctx.moveTo(-16, 0);
-      ctx.lineTo(-5, -1.8);
-      ctx.lineTo(-5, 1.8);
-      ctx.closePath();
-      ctx.fill();
-
-      const shellSprite = atlas.tank_shell;
-      if (shellSprite) {
-        const shellLen = 36;
-        const shellThick = shellLen * (shellSprite.height / Math.max(1, shellSprite.width));
-        ctx.drawImage(shellSprite.canvas, -shellLen * 0.5, -shellThick * 0.5, shellLen, shellThick);
-      } else {
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#24221C';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
-    } else if (p.kind === 'bomb') {
-      const bombAngle = Math.atan2(p.vy, p.vx);
-      ctx.translate(p.x, p.y);
-      ctx.rotate(bombAngle);
-
-      ctx.fillStyle = 'rgba(249, 115, 22, 0.78)';
-      ctx.beginPath();
-      ctx.moveTo(-22, 0);
-      ctx.lineTo(-5, -4);
-      ctx.lineTo(-5, 4);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = 'rgba(254, 240, 138, 0.88)';
-      ctx.beginPath();
-      ctx.moveTo(-14, 0);
-      ctx.lineTo(-5, -2);
-      ctx.lineTo(-5, 2);
-      ctx.closePath();
-      ctx.fill();
-
-      // Heavy iron mortar / anti-tank warhead
-      ctx.fillStyle = '#1F2937';
-      ctx.strokeStyle = '#F59E0B';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.ellipse(2, 0, 8, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#EF4444';
-      ctx.beginPath();
-      ctx.arc(6, 0, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      const bulletSprite = atlas.rifle_bullet;
-      if (bulletSprite) {
-        const bulletAngle = Math.atan2(p.vy, p.vx);
-        ctx.translate(p.x, p.y);
-        ctx.rotate(bulletAngle);
-        const len = 17;
-        const thick = len * (bulletSprite.height / Math.max(1, bulletSprite.width));
-        ctx.drawImage(bulletSprite.canvas, -len * 0.5, -thick * 0.5, len, thick);
-      } else {
-        ctx.fillStyle = '#F9F7F2';
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
-
-  for (const m of state.missiles ?? []) {
-    renderActiveMissile(ctx, m, atlas, now);
-  }
-
-  for (let i = 0; i < explosions.length; i++) {
-    const ex = explosions[i];
-    if (!ex.active) continue;
-    const progress = 1 - Math.max(0, ex.life / ex.maxLife);
-    const radius = 10 + progress * ex.maxRadius;
-    const alpha = Math.max(0, 1 - progress);
-    ctx.save();
-    ctx.translate(ex.x, ex.y);
-    ctx.globalAlpha = alpha * 0.45;
-    ctx.fillStyle = '#FB923C';
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.72, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.globalAlpha = alpha * 0.85;
-    ctx.strokeStyle = '#EA580C';
-    ctx.lineWidth = Math.max(1.5, 5 * alpha);
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.globalAlpha = alpha * 0.9;
-    ctx.fillStyle = '#FEF08A';
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * 0.35 * (1 - progress * 0.5), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  for (let i = 0; i < particles.length; i++) {
-    const pt = particles[i];
-    if (!pt.active) continue;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
-    ctx.fillStyle = pt.color;
-    ctx.fillRect(pt.x - pt.size * 0.5, pt.y - pt.size * 0.5, pt.size, pt.size);
-    ctx.restore();
-  }
-
+): void {
+  let hasPopup = false;
   for (let i = 0; i < popups.length; i++) {
-    const fp = popups[i];
-    if (!fp.active) continue;
-    const progress = 1 - fp.life / fp.maxLife;
+    if (popups[i].active) {
+      hasPopup = true;
+      break;
+    }
+  }
+
+  const showMinimap = state.phase === 'playing' || state.phase === 'paused';
+  const hasMarquee = pointerState.isDraggingMarquee;
+  const needsExtra = hasPopup || hasMarquee;
+  const mm = showMinimap ? getMinimapRect(viewW, viewH, state.worldWidth, state.worldHeight) : null;
+  const mmKey = mm ? `${viewW}x${viewH}:${mm.x},${mm.y},${mm.w},${mm.h}` : '';
+
+  if (needsExtra || prevOverlayHadExtra || mmKey !== prevMinimapKey) {
+    ctx.clearRect(0, 0, viewW, viewH);
+  } else if (mm) {
+    ctx.clearRect(mm.x - 3, mm.y - 3, mm.w + 6, mm.h + 6);
+  }
+
+  prevOverlayHadExtra = needsExtra;
+  prevMinimapKey = mmKey;
+
+  if (hasPopup) {
     ctx.save();
-    ctx.globalAlpha = Math.max(0, fp.life / fp.maxLife);
+    ctx.translate(viewW * 0.5 + shakeX, viewH * 0.5 + shakeY);
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
     ctx.font = 'bold 13px Vazirmatn, sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3;
     ctx.strokeStyle = '#F9F7F2';
-    ctx.strokeText(fp.text, fp.x, fp.y - progress * 26);
-    ctx.fillStyle = fp.color;
-    ctx.fillText(fp.text, fp.x, fp.y - progress * 26);
+    for (let i = 0; i < popups.length; i++) {
+      const fp = popups[i];
+      if (!fp.active) continue;
+      const progress = 1 - fp.life / fp.maxLife;
+      ctx.globalAlpha = Math.max(0, fp.life / fp.maxLife);
+      ctx.strokeText(fp.text, fp.x, fp.y - progress * 26);
+      ctx.fillStyle = fp.color;
+      ctx.fillText(fp.text, fp.x, fp.y - progress * 26);
+    }
     ctx.restore();
   }
 
-  ctx.restore();
-
-  if (state.phase === 'playing' || state.phase === 'paused') {
+  if (showMinimap) {
     renderMinimap(ctx, viewW, viewH, state, cam);
   }
 
-  if (pointerState.isDraggingMarquee) {
+  if (hasMarquee) {
     const x = Math.min(pointerState.dragStartScreenX, pointerState.dragCurrentScreenX);
     const y = Math.min(pointerState.dragStartScreenY, pointerState.dragCurrentScreenY);
     const w = Math.abs(pointerState.dragCurrentScreenX - pointerState.dragStartScreenX);
@@ -3014,41 +3125,34 @@ function renderFortificationLines(
   visTop: number,
   visBottom: number
 ): void {
-  const activeForts = state.buildings.filter(
-    (b) => (b.kind === 'trench' || b.kind === 'wall') && b.hp > 0
-  );
-  if (activeForts.length === 0) return;
-
-  const byId = new Map<string, Building>();
-  const hasChild = new Set<string>();
-  for (const b of activeForts) {
-    byId.set(b.id, b);
+  scratchActiveForts.length = 0;
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    if ((b.kind === 'trench' || b.kind === 'wall') && b.hp > 0) {
+      scratchActiveForts.push(b);
+    }
   }
-  for (const b of activeForts) {
-    if (b.prevSegmentId && byId.has(b.prevSegmentId)) {
-      hasChild.add(b.prevSegmentId);
+  if (scratchActiveForts.length === 0) return;
+
+  scratchFortById.clear();
+  scratchHasChild.clear();
+  for (let i = 0; i < scratchActiveForts.length; i++) {
+    scratchFortById.set(scratchActiveForts[i].id, scratchActiveForts[i]);
+  }
+  for (let i = 0; i < scratchActiveForts.length; i++) {
+    const b = scratchActiveForts[i];
+    if (b.prevSegmentId && scratchFortById.has(b.prevSegmentId)) {
+      scratchHasChild.add(b.prevSegmentId);
     }
   }
 
-  interface FortSpan {
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    ang: number;
-    len: number;
-    alpha: number;
-    kind: 'trench' | 'wall';
-  }
+  scratchTrenchSpans.length = 0;
+  scratchWallSpans.length = 0;
 
-  const trenchSpans: FortSpan[] = [];
-  const wallSpans: FortSpan[] = [];
-
-  for (const b of activeForts) {
-    const prev =
-      b.prevSegmentId && byId.get(b.prevSegmentId)?.kind === b.kind && byId.get(b.prevSegmentId)?.faction === b.faction
-        ? byId.get(b.prevSegmentId)!
-        : null;
+  for (let i = 0; i < scratchActiveForts.length; i++) {
+    const b = scratchActiveForts[i];
+    const prevObj = b.prevSegmentId ? scratchFortById.get(b.prevSegmentId) : undefined;
+    const prev = prevObj && prevObj.kind === b.kind && prevObj.faction === b.faction ? prevObj : null;
 
     let x1: number;
     let y1: number;
@@ -3062,7 +3166,7 @@ function renderFortificationLines(
       x2 = b.x;
       y2 = b.y;
       ang = Math.atan2(y2 - y1, x2 - x1);
-    } else if (!hasChild.has(b.id)) {
+    } else if (!scratchHasChild.has(b.id)) {
       ang = b.angle ?? 0;
       const halfSpan = b.kind === 'wall' ? 16 : 18;
       x1 = b.x - Math.cos(ang) * halfSpan;
@@ -3083,22 +3187,24 @@ function renderFortificationLines(
     }
 
     const fortKind: 'trench' | 'wall' = b.kind === 'trench' ? 'trench' : 'wall';
-    const span: FortSpan = {
+    const span = acquireFortSpan(
       x1,
       y1,
       x2,
       y2,
       ang,
-      len: Math.hypot(x2 - x1, y2 - y1),
-      alpha: b.buildProgress < 1 ? 0.5 + b.buildProgress * 0.5 : 1,
-      kind: fortKind,
-    };
+      Math.hypot(x2 - x1, y2 - y1),
+      b.buildProgress < 1 ? 0.5 + b.buildProgress * 0.5 : 1,
+      fortKind
+    );
     if (fortKind === 'trench') {
-      trenchSpans.push(span);
+      scratchTrenchSpans.push(span);
     } else {
-      wallSpans.push(span);
+      scratchWallSpans.push(span);
     }
   }
+  const trenchSpans = scratchTrenchSpans;
+  const wallSpans = scratchWallSpans;
 
   // 1) Continuous road-like Trenches (سنگر خطی جبهه)
   if (trenchSpans.length > 0) {
@@ -3276,85 +3382,18 @@ function renderFortificationLines(
       ctx.stroke();
     }
 
-    ctx.restore();
+    for (let i = 0; i < trenchSpans.length; i++) {
+      scratchFortSpanPool.push(trenchSpans[i]);
+    }
+    trenchSpans.length = 0;
   }
-}
 
-function renderActiveMissile(
-  ctx: CanvasRenderingContext2D,
-  m: ActiveMissile,
-  atlas: SpriteAtlas,
-  now: number
-): void {
-  const color = getFactionColor(m.faction);
-  // Target warning crosshair ring
-  ctx.save();
-  ctx.translate(m.targetX, m.targetY);
-  const pulse = 0.65 + Math.sin(now * 0.015) * 0.25;
-  ctx.globalAlpha = pulse;
-  ctx.strokeStyle = '#B91C1C';
-  ctx.lineWidth = 2.2;
-  ctx.setLineDash([8, 6]);
-  ctx.beginPath();
-  ctx.arc(0, 0, m.blastRadius * 0.5, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.beginPath();
-  ctx.arc(0, 0, 12, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-
-  // Flight trajectory faint arc line + missile sprite
-  ctx.save();
-  ctx.strokeStyle = 'rgba(234, 88, 12, 0.35)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 8]);
-  ctx.beginPath();
-  ctx.moveTo(m.startX, m.startY);
-  ctx.lineTo(m.x, m.y);
-  ctx.stroke();
-  ctx.restore();
-
-  const angle = Math.atan2(m.vy, m.vx);
-  const arcLift = Math.sin(Math.min(1, m.progress) * Math.PI) * 58;
-  const sprite = atlas[m.kind];
-  const drawH = m.kind === 'missile_3' ? 72 : m.kind === 'missile_2' ? 62 : 54;
-
-  // Ground shadow
-  ctx.save();
-  ctx.fillStyle = 'rgba(36, 34, 28, 0.25)';
-  ctx.beginPath();
-  ctx.ellipse(m.x, m.y + 12, 16, 8, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  ctx.save();
-  ctx.translate(m.x, m.y - arcLift);
-  ctx.rotate(angle + Math.PI * 0.5);
-
-  // Thruster exhaust flame below rocket tail
-  const flameH = 20 + Math.sin(now * 0.04) * 6;
-  ctx.fillStyle = '#FB923C';
-  ctx.beginPath();
-  ctx.moveTo(-7, drawH * 0.44);
-  ctx.lineTo(0, drawH * 0.44 + flameH);
-  ctx.lineTo(7, drawH * 0.44);
-  ctx.closePath();
-  ctx.fill();
-
-  if (sprite) {
-    const drawW = drawH * (sprite.width / Math.max(1, sprite.height));
-    ctx.drawImage(sprite.canvas, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
-  } else {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(0, -drawH * 0.5);
-    ctx.lineTo(-10, drawH * 0.4);
-    ctx.lineTo(10, drawH * 0.4);
-    ctx.closePath();
-    ctx.fill();
+  if (wallSpans.length > 0) {
+    for (let i = 0; i < wallSpans.length; i++) {
+      scratchFortSpanPool.push(wallSpans[i]);
+    }
+    wallSpans.length = 0;
   }
-  ctx.restore();
 }
 
 function hashUnitSeed(id: string): number {
@@ -3364,315 +3403,4 @@ function hashUnitSeed(id: string): number {
     h = Math.imul(h, 16777619);
   }
   return (h >>> 0) / 4294967295;
-}
-
-function renderUnit(
-  ctx: CanvasRenderingContext2D,
-  u: Unit,
-  atlas: SpriteAtlas,
-  isSelected: boolean,
-  crestImg?: HTMLImageElement,
-  now = 0
-): void {
-  const factionColor = getFactionColor(u.faction);
-  ctx.save();
-  ctx.translate(u.x, u.y);
-
-  // Dead infantry shatter into flying pieces from their SVG sprite
-  if (u.isDead && u.kind !== 'tank') {
-    const maxKo = u.koMaxTimer || 0.85;
-    const progress = Math.max(0, Math.min(1, 1 - u.koTimer / maxKo));
-    const fade = Math.max(0, 1 - Math.pow(progress, 1.55));
-    const sprite = atlas[u.kind];
-    const seed = hashUnitSeed(u.id);
-
-    ctx.globalAlpha = fade * 0.35;
-    ctx.fillStyle = '#B91C1C';
-    ctx.beginPath();
-    ctx.ellipse(0, 4, u.radius * (0.9 + progress * 0.5), u.radius * 0.48, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.globalAlpha = fade;
-    if (sprite) {
-      const spriteSize = u.kind === 'bomber' ? 56 : u.kind === 'flag_bearer' ? 54 : 52;
-      const drawW = spriteSize;
-      const drawH = spriteSize * 1.15;
-      const cols = 2;
-      const rows = 3;
-      const srcPieceW = sprite.canvas.width / cols;
-      const srcPieceH = sprite.canvas.height / rows;
-      const dstPieceW = drawW / cols;
-      const dstPieceH = drawH / rows;
-
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const idx = r * cols + c;
-          const pieceAngle = u.angle + (c === 0 ? -1 : 1) * 0.9 + (r - 1) * 0.85 + seed * 2.4 + idx * 0.45;
-          const speedDist = 24 + ((idx * 17 + Math.round(seed * 29)) % 28);
-          const dist = speedDist * progress;
-          const spin = (idx % 2 === 0 ? 1 : -1) * progress * (2.6 + (idx % 3) * 0.9);
-          const ox = (c - 0.5) * dstPieceW;
-          const oy = (r - 1) * dstPieceH;
-
-          ctx.save();
-          ctx.translate(Math.cos(pieceAngle) * dist, Math.sin(pieceAngle) * dist - Math.sin(progress * Math.PI) * 12);
-          ctx.rotate(u.angle + Math.PI * 0.5 + spin);
-          ctx.drawImage(
-            sprite.canvas,
-            c * srcPieceW,
-            r * srcPieceH,
-            srcPieceW,
-            srcPieceH,
-            ox - dstPieceW * 0.5,
-            oy - dstPieceH * 0.5,
-            dstPieceW,
-            dstPieceH
-          );
-          ctx.restore();
-        }
-      }
-    } else {
-      for (let i = 0; i < 5; i++) {
-        const a = seed * Math.PI * 2 + (i * Math.PI * 2) / 5;
-        ctx.fillStyle = '#24221C';
-        ctx.fillRect(Math.cos(a) * progress * 28 - 5, Math.sin(a) * progress * 28 - 5, 10, 10);
-      }
-    }
-    ctx.restore();
-    return;
-  }
-
-  // Dead tank: turns charred black & turret blows off in a spinning ballistic separation arc
-  if (u.isDead && u.kind === 'tank') {
-    const maxKo = u.koMaxTimer || 1.65;
-    const progress = Math.max(0, Math.min(1, 1 - u.koTimer / maxKo));
-    const fade = progress > 0.72 ? Math.max(0, (1 - progress) / 0.28) : 1;
-    const seed = hashUnitSeed(u.id);
-    const hull = atlas.tank_hull;
-    const turret = atlas.tank_turret;
-    const turretAngle = u.turretAngle ?? u.angle;
-
-    ctx.globalAlpha = fade;
-    if (hull && turret) {
-      const hullW = 98;
-      const hullH = hullW * (hull.height / Math.max(1, hull.width));
-      const ringLocalX = ((hull.pivotX ?? 0.55) - 0.5) * hullW;
-      const ringLocalY = ((hull.pivotY ?? 0.5) - 0.5) * hullH;
-      const turretScale = (hullW / Math.max(1, hull.width)) * 0.78;
-      const turretW = turret.width * turretScale;
-      const turretH = turret.height * turretScale;
-      const tpX = (turret.pivotX ?? 0.3) * turretW;
-      const tpY = (turret.pivotY ?? 0.5) * turretH;
-
-      // Hull slides back slightly and chars pure black
-      const hullSlide = Math.min(1, progress * 2.2) * 11;
-      ctx.save();
-      ctx.translate(-Math.cos(u.angle) * hullSlide, -Math.sin(u.angle) * hullSlide);
-      ctx.rotate(u.angle + (seed - 0.5) * 0.16 * progress);
-
-      ctx.fillStyle = '#0B0A08';
-      ctx.beginPath();
-      ctx.arc(ringLocalX, ringLocalY, hullW * 0.145, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.drawImage(hull.charredCanvas ?? hull.canvas, -hullW * 0.5, -hullH * 0.5, hullW, hullH);
-      ctx.restore();
-
-      // World position of hull ring at blowoff
-      const cosH = Math.cos(u.angle);
-      const sinH = Math.sin(u.angle);
-      const startRingX = cosH * ringLocalX - sinH * ringLocalY;
-      const startRingY = sinH * ringLocalX + cosH * ringLocalY;
-
-      // Turret pops upward and flies outward & spins while blackened
-      const flyAngle = turretAngle + (seed - 0.5) * 2.1 + 0.55;
-      const flyEase = 1 - Math.pow(1 - Math.min(1, progress * 1.15), 2);
-      const sepDist = 72 * flyEase;
-      const arcLift = Math.sin(Math.min(1, progress * 1.25) * Math.PI) * 38;
-      const turretSpin = (seed > 0.5 ? 1 : -1) * flyEase * 3.1;
-      const tx = startRingX + Math.cos(flyAngle) * sepDist;
-      const ty = startRingY + Math.sin(flyAngle) * sepDist - arcLift;
-
-      // Ground drop shadow under flying turret
-      ctx.save();
-      ctx.globalAlpha = fade * 0.35;
-      ctx.fillStyle = '#09090B';
-      ctx.beginPath();
-      ctx.ellipse(startRingX + Math.cos(flyAngle) * sepDist, startRingY + Math.sin(flyAngle) * sepDist + 8, 22, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.save();
-      ctx.translate(tx, ty);
-      ctx.rotate(turretAngle + turretSpin);
-      ctx.scale(1 + arcLift * 0.006, 1 + arcLift * 0.006);
-      ctx.drawImage(turret.charredCanvas ?? turret.canvas, -tpX, -tpY, turretW, turretH);
-      ctx.restore();
-    } else {
-      ctx.fillStyle = '#111111';
-      ctx.beginPath();
-      ctx.arc(0, 0, u.radius * 1.25, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-    return;
-  }
-
-  const ringRadius = u.kind === 'tank' ? u.radius + 5 : u.radius + 3;
-  if (isSelected && !u.isDead) {
-    ctx.strokeStyle = '#1D4ED8';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.arc(0, 0, ringRadius + 6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  ctx.strokeStyle = factionColor;
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
-  ctx.stroke();
-
-  if (u.windupTimer > 0 && !u.isDead && u.kind === 'tank') {
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.arc(0, 0, ringRadius + 8, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  if (u.kind === 'tank') {
-    const hull = atlas.tank_hull;
-    const turret = atlas.tank_turret;
-    const turretAngle = u.turretAngle ?? u.angle;
-    const recoilShift = -u.recoil * 6;
-
-    if (hull && turret) {
-      const hullW = 98;
-      const hullH = hullW * (hull.height / Math.max(1, hull.width));
-      const ringLocalX = ((hull.pivotX ?? 0.55) - 0.5) * hullW;
-      const ringLocalY = ((hull.pivotY ?? 0.5) - 0.5) * hullH;
-      const turretScale = (hullW / Math.max(1, hull.width)) * 0.78;
-      const turretW = turret.width * turretScale;
-      const turretH = turret.height * turretScale;
-      const tpX = (turret.pivotX ?? 0.3) * turretW;
-      const tpY = (turret.pivotY ?? 0.5) * turretH;
-
-      // Hull layer (tracks + armor chassis)
-      ctx.save();
-      ctx.rotate(u.angle);
-      ctx.fillStyle = '#1E211A';
-      ctx.beginPath();
-      ctx.arc(ringLocalX, ringLocalY, hullW * 0.145, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.drawImage(hull.canvas, -hullW * 0.5, -hullH * 0.5, hullW, hullH);
-      ctx.restore();
-
-      // Connected Turret anchored cleanly onto the hull turret ring
-      const cosH = Math.cos(u.angle);
-      const sinH = Math.sin(u.angle);
-      const ringWorldX = cosH * ringLocalX - sinH * ringLocalY;
-      const ringWorldY = sinH * ringLocalX + cosH * ringLocalY;
-
-      ctx.save();
-      ctx.translate(ringWorldX, ringWorldY);
-      ctx.rotate(turretAngle);
-      ctx.translate(recoilShift, 0);
-      ctx.drawImage(turret.canvas, -tpX, -tpY, turretW, turretH);
-      ctx.restore();
-    } else {
-      ctx.fillStyle = '#3F4D28';
-      ctx.beginPath();
-      ctx.arc(0, 0, u.radius * 1.25, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    if (u.hitFlash > 0) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.beginPath();
-      ctx.arc(0, 0, u.radius * 1.25, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else {
-    ctx.save();
-    const recoilShift = -u.recoil * 5;
-    ctx.rotate(u.angle + Math.PI * 0.5);
-    ctx.translate(0, -recoilShift);
-    const spriteSize = u.kind === 'bomber' ? 56 : u.kind === 'flag_bearer' ? 54 : 52;
-    const drawn = drawCroppedSprite(ctx, atlas, u.kind, 0, 0, spriteSize, spriteSize * 1.15);
-    if (!drawn) {
-      ctx.fillStyle = '#24221C';
-      ctx.beginPath();
-      ctx.arc(0, 0, u.radius * 1.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (u.hitFlash > 0) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-      ctx.beginPath();
-      ctx.arc(0, 0, u.radius * 1.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    if (u.kind === 'flag_bearer' && !u.isDead) {
-      // Dynamic territory influence halo around Flag-Bearer
-      const pulseR = u.radius + (isSelected ? 18 : 13) + Math.sin(now * 0.005 + u.x * 0.02) * 2.2;
-      ctx.save();
-      ctx.strokeStyle = isSelected ? '#F59E0B' : factionColor;
-      ctx.globalAlpha = isSelected ? 0.72 : 0.36;
-      ctx.lineWidth = isSelected ? 2.6 : 2;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-
-      // Upright faction crest standard flying above the Flag-Bearer
-      const wave = Math.sin(now * 0.008 + u.x * 0.03) * 1.8;
-      const poleX = 13;
-      const poleBaseY = 5;
-      const poleTopY = -38;
-      ctx.strokeStyle = '#24221C';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(poleX, poleBaseY);
-      ctx.lineTo(poleX, poleTopY);
-      ctx.stroke();
-
-      ctx.fillStyle = '#F59E0B';
-      ctx.beginPath();
-      ctx.arc(poleX, poleTopY, 3, 0, Math.PI * 2);
-      ctx.fill();
-
-      const flagW = 26;
-      const flagH = 17;
-      const flagX = poleX + 1;
-      const flagY = poleTopY + 1 + wave * 0.35;
-      if (crestImg && crestImg.complete && crestImg.naturalWidth > 0) {
-        ctx.save();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(flagX, flagY, flagW, flagH);
-        ctx.drawImage(crestImg, flagX + 1, flagY + 1, flagW - 2, flagH - 2);
-        ctx.strokeStyle = factionColor;
-        ctx.lineWidth = 1.6;
-        ctx.strokeRect(flagX, flagY, flagW, flagH);
-        ctx.restore();
-      } else {
-        ctx.fillStyle = factionColor;
-        ctx.fillRect(flagX, flagY, flagW, flagH);
-      }
-    }
-  }
-
-  if ((u.hp < u.maxHp || isSelected) && !u.isDead) {
-    const bw = u.kind === 'tank' ? 46 : 30;
-    const hpBarY = -u.radius - 16;
-    ctx.fillStyle = 'rgba(36, 34, 28, 0.85)';
-    ctx.fillRect(-bw * 0.5, hpBarY, bw, 4);
-    ctx.fillStyle = factionColor;
-    ctx.fillRect(-bw * 0.5, hpBarY, bw * Math.max(0, u.hp / u.maxHp), 4);
-  }
-
-  ctx.restore();
 }

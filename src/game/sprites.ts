@@ -188,7 +188,7 @@ function cropSpriteToCanvas(
   srcPath: string
 ): CroppedSprite {
   const isSvg = srcPath.toLowerCase().endsWith('.svg');
-  const sampleW = isSvg ? 160 : 320;
+  const sampleW = isSvg ? 420 : 320;
   const sampleH = Math.round((img.naturalHeight / (img.naturalWidth || 1)) * sampleW) || sampleW;
   const temp = document.createElement('canvas');
   temp.width = sampleW;
@@ -199,21 +199,13 @@ function cropSpriteToCanvas(
   }
   tctx.drawImage(img, 0, 0, sampleW, sampleH);
 
-  // SVG assets already have transparent backgrounds and crisp bounds; skip pixel BFS & PNG re-encoding
-  if (isSvg) {
-    return {
-      canvas: temp,
-      width: sampleW,
-      height: sampleH,
-      dataUrl: srcPath,
-    };
-  }
-
   const imgData = tctx.getImageData(0, 0, sampleW, sampleH);
   const { data } = imgData;
 
-  stripEdgeCheckerboard(data, sampleW, sampleH);
-  tctx.putImageData(imgData, 0, 0);
+  if (!isSvg) {
+    stripEdgeCheckerboard(data, sampleW, sampleH);
+    tctx.putImageData(imgData, 0, 0);
+  }
 
   let minX = sampleW;
   let minY = sampleH;
@@ -276,6 +268,12 @@ function cropSpriteToCanvas(
     key === 'apartment_mid' ||
     key === 'farm' ||
     key === 'quarry' ||
+    key === 'rifle_square' ||
+    key === 'rifle_diamond' ||
+    key === 'rifle_scout' ||
+    key === 'rifle_elite' ||
+    key === 'bomber' ||
+    key === 'flag_bearer' ||
     key === 'missile_1' ||
     key === 'missile_2' ||
     key === 'missile_3';
